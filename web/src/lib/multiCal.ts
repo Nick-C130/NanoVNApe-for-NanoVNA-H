@@ -61,6 +61,9 @@ export function customRange(startHz: number, stopHz: number): CalRange {
   return { id: `custom:${start}-${stop}`, name: "Custom", start, stop, points: H_POINTS };
 }
 
+/** What a range is called until the user names it. */
+export const rangeLabel = (r: CalRange) => (r.id.startsWith("custom:") ? `${r.start / 1e6}–${r.stop / 1e6} MHz` : r.name);
+
 export type RangeMeasurements = Partial<Record<MultiStandard | "thru11", Complex[]>> & { freqs?: number[] };
 export type RangeResult = { range: CalRange; ok: true } | { range: CalRange; ok: false; error: string };
 
@@ -161,14 +164,14 @@ export class MultiCalSession {
     return this.ranges.filter((r) => { const m = this.data.get(r.id); return !!(m?.open && m.short && m.load); });
   }
 
-  /** One ordinary WebVNA calibration per complete range. */
-  build(setName: string, kit: CalKit, created = new Date().toISOString()): { range: CalRange; cal: CalData }[] {
+  /** One ordinary WebVNA calibration per complete range, named by range id (default: the range's own name). */
+  build(names: Readonly<Record<string, string>>, kit: CalKit, created = new Date().toISOString()): { range: CalRange; cal: CalData }[] {
     return this.complete().map((range) => {
       const m = this.data.get(range.id)!;
       return {
         range,
         cal: {
-          name: `${setName} · ${range.name}`, created, freqs: m.freqs!, kit, enhancedResponse: false,
+          name: names[range.id]?.trim() || rangeLabel(range), created, freqs: m.freqs!, kit, enhancedResponse: false,
           open: m.open, short: m.short, load: m.load, thru: m.thru, thru11: m.thru11,
         },
       };
