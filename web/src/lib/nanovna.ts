@@ -13,6 +13,7 @@ import type { Complex } from "./complex";
 import { MIN_HZ, DATA_MODE, type DeviceInfo } from "./protocol";
 import type { LinkBase } from "./links";
 import type { SweepOptions, SweepPoint } from "./litevna";
+import { decodeFrame, ScreenStream } from "./hscreen";
 
 /** Model identification from the `info` banner. */
 export function isH4(banner: string): boolean {
@@ -112,7 +113,12 @@ export class NanoVNA {
 
   init(): Promise<DeviceInfo> {
     return this.exclusive(async () => {
-      const banner = (await this.cmd("info")).join("\n");
+      let banner = (await this.cmd("info")).join("\n");
+      // A page that crashed while showing the live screen leaves the H streaming its display.
+      if (/^(bulk|fill)$/m.test(banner) || !/board|nanovna/i.test(banner)) {
+        await this.stopRefresh();
+        banner = (await this.cmd("info")).join("\n");
+      }
       let model = isH4(banner) ? "NanoVNA-H4" : "NanoVNA-H";
       let fwMajor = 0, fwMinor = 0, fwPatch = 0, versionText = "";
       try {
@@ -123,16 +129,7 @@ export class NanoVNA {
       } catch { /* optional */ }
       const ver = fwMajor * 1_000_000 + fwMinor * 1000 + fwPatch;
       this.method = ver >= 7001 ? "scan_mask" : ver >= 2000 ? "scan" : "sweep";
-      // IF bandwidth range: the reply is `<divisor-1> (<Hz>Hz)`, so max = Hz × (index + 1).
-      try {
-        const bw = (await this.cmd("bandwidth", 3000)).join(" ").trim();
-        const m = bw.match(/bandwidth\s+(\d+)\s*\(\s*(\d+)\s*Hz/i);
-        if (m) {
-          const index = parseInt(m[1], 10), hz = parseInt(m[2], 10);
-          this.maxBandwidth = hz * (index + 1);
-          this.ifbw = hz;
-        }
-      } catch { /* older firmware has no bandwidth command */ }
+      await this.queryBandwidth();
       // The firmware reports its real per-pass limit as `[p:NNN, ...]`; DipStick keeps the H4
       // board but sweeps fewer points, so the reported value wins over the board rating.
       const firmwareText = `${banner}\n${versionText}`;
@@ -148,6 +145,74 @@ export class NanoVNA {
       return this.info;
     });
   }
+
+  /** IF bandwidth range: the reply is `<divisor-1> (<Hz>Hz)`, so max = Hz × (index + 1). */
+  private async queryBandwidth() {
+    try {
+      const bw = (await this.cmd("bandwidth", 3000)).join(" ").trim();
+      const m = bw.match(/bandwidth\s+(\d+)\s*\(\s*(\d+)\s*Hz/i);
+      if (m) {
+        const index = parseInt(m[1], 10), hz = parseInt(m[2], 10);
+        this.maxBandwidth = hz * (index + 1);
+        this.ifbw = hz;
+      }
+    } catch { /* older firmware has no bandwidth command */ }
+  }
+  /** Re-read the IF bandwidth, which can be changed on the device's own screen. */
+  async readBandwidth(): Promise<number> {
+    await this.exclusive(() => this.queryBandwidth());
+    return this.ifbw;
+  }
+
+  /** Screen size, or null for a build whose screen layout is not known. */
+  get screenSize(): { width: number; height: number } | null {
+    if (this.info?.model === "NanoVNA-H4") return { width: 480, height: 320 };
+    return this.info?.model === "NanoVNA-H" ? { width: 320, height: 240 } : null;
+  }
+
+  /** Send "refresh off" and discard whatever the device was still drawing. */
+  private async stopRefresh() {
+    await this.link.send(new TextEncoder().encode("\rrefresh off\r"));
+    const end = Date.now() + 2000;
+    do { this.link.flush(); await this.link.waitForData(200); } while (this.link.pending && !this.link.closed && Date.now() < end);
+    this.link.flush();
+  }
+
+  /**
+   * Mirror the device's screen until `signal` aborts. The device keeps sweeping by itself meanwhile, and
+   * every other command waits. `onUpdate` gets the same pixel buffer each time (canvas RGBA order).
+   */
+  liveScreen(onUpdate: (px: Uint32Array) => void, signal: AbortSignal): Promise<void> {
+    return this.exclusive(async () => {
+      const size = this.screenSize;
+      if (!size) throw new Error("The live screen is not available on this device.");
+      if (signal.aborted) return;
+      await this.stopRefresh();
+      await this.cmd("resume", 3000);
+      this.link.flush();
+      await this.link.send(new TextEncoder().encode("capture\r"));
+      await this.readUntil("\n", 4000); // discard the echoed command line
+      const px = decodeFrame(await this.link.read(size.width * size.height * 2, 15000));
+      onUpdate(px);
+      const stream = new ScreenStream(size.width, size.height, px);
+      this.live = true;
+      try {
+        await this.link.send(new TextEncoder().encode("refresh on\r"));
+        while (!signal.aborted) {
+          await this.link.waitForData(100);
+          if (this.link.closed) throw new Error("The device was disconnected.");
+          if (this.link.pending && stream.push(this.link.readAvailable())) onUpdate(px);
+        }
+      } finally {
+        this.live = false;
+        if (!this.link.closed) await this.stopRefresh();
+      }
+    });
+  }
+  private live = false;
+  /** Press (or drag) and release on the device's screen. Only while the live screen is on. */
+  async touch(x: number, y: number) { if (this.live) await this.link.send(new TextEncoder().encode(`touch ${x} ${y}\r`)); }
+  async release(x: number, y: number) { if (this.live) await this.link.send(new TextEncoder().encode(`release ${x} ${y}\r`)); }
 
   // ---- The nanoVNA-H family has no equivalent for these LiteVNA registers: no-ops.
   async setAverage(_n: number) {}

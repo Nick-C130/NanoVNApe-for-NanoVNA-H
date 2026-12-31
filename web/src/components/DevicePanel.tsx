@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { useStore, set, log } from "../store";
 import { Check, Section, Select, SIInput } from "./inputs";
 import { libreVnaInfo, setLibreIfbw, setLibrePower, hasWebUsb } from "../controller";
-import { setIfAverage, setPower, setNanoPower, setNanoIfbw, nanoIfbwChoices, setChannelsMode, readVbat, syncClock, screenshot, setSimDut, setSimFile, isSimulator, isNanoVNA, getStats, download, reconnectKnown, hasWebSerial } from "../controller";
+import { setIfAverage, setPower, setNanoPower, setNanoIfbw, nanoIfbwChoices, setChannelsMode, readVbat, syncClock, screenshot, setSimDut, setSimFile, isSimulator, isNanoVNA, getStats, hasLiveScreen, startLiveScreen, stopLiveScreen, download, reconnectKnown, hasWebSerial } from "../controller";
 import { DUTS } from "../lib/mock";
 import { parseTouchstone } from "../lib/touchstone";
 import { si } from "../lib/units";
@@ -61,9 +61,12 @@ export function DevicePanel() {
         )}
         <div className="row" style={{ marginTop: 6 }}>
           {libre ? (!isSimulator() && <button onClick={() => set({ bootloader: true, firmwareOpen: true, firmwareLibre: true, firmwareMismatch: false, firmwareOk: null, firmwareDeviceGone: false, firmwareMessage: "" })}>{t("Firmware update")}</button>) : <>
-            <button disabled={!connected} onClick={() => readVbat()}>{t("Read battery")}</button>
-            <button disabled={!connected} onClick={() => syncClock()}>{t("Set clock")}</button>
-            <button disabled={!connected} onClick={() => screenshot()}>{t("Screenshot")}</button>
+            {connected && hasLiveScreen() && (s.liveScreen
+              ? <button className="on" onClick={stopLiveScreen}>{t("Close live screen")}</button>
+              : <button className="primary" disabled={s.running && !s.continuous} onClick={() => void startLiveScreen()}>{t("Live screen")}</button>)}
+            <button disabled={!connected || !!s.liveScreen} onClick={() => readVbat()}>{t("Read battery")}</button>
+            <button disabled={!connected || !!s.liveScreen} onClick={() => syncClock()}>{t("Set clock")}</button>
+            <button disabled={!connected || !!s.liveScreen} onClick={() => screenshot()}>{t("Screenshot")}</button>
           </>}
         </div>
         {(!connected || isNanoVNA()) && (

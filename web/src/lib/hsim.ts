@@ -15,6 +15,8 @@ export class HSimLink extends LinkBase {
   /** Return fewer lines for the next `dropLines` scans (for tests). */
   dropLines = 0;
   private line = "";
+  private refresh: ReturnType<typeof setInterval> | undefined;
+  private sweepX = 0;
   private bw = 3; // divisor - 1 at 4000 Hz: 1000 Hz
 
   private raw(f: number): { s11: Complex; s21: Complex } {
@@ -30,7 +32,7 @@ export class HSimLink extends LinkBase {
   private run(cmd: string): string[] {
     const [name, ...a] = cmd.split(/\s+/);
     switch (name) {
-      case "": case "pause": case "resume": case "power": case "time": return [];
+      case "": case "pause": case "resume": case "power": case "time": case "refresh": case "touch": case "release": return [];
       case "info": return ["Board: NanoVNA-H", "Version: 1.2.52 [p:101, IF:12k, ADC:192k, Lcd:320x240]", "NanoVNApe V0.1.3 (simulated)"];
       case "version": return ["1.2.52"];
       case "vbat": return ["4012 mV"];
@@ -54,6 +56,33 @@ export class HSimLink extends LinkBase {
     }
   }
 
+  /** A stand-in for the H's display: a grid with a column that moves while the live screen is on. */
+  private frame(): Uint8Array {
+    const out = new Uint8Array(320 * 240 * 2);
+    for (let i = 0; i < 320 * 240; i++) {
+      const c = i % 320 % 40 === 0 || Math.floor(i / 320) % 40 === 0 ? 0x4208 : 0;
+      out[i * 2] = c >> 8; out[i * 2 + 1] = c & 255;
+    }
+    return out;
+  }
+  private draw(kind: "bulk" | "fill", x: number, y: number, w: number, h: number, colour: number) {
+    const n = kind === "bulk" ? w * h : 1;
+    const out = new Uint8Array(14 + n * 2 + 6), v = new DataView(out.buffer), enc = new TextEncoder();
+    out.set(enc.encode(kind + "\r\n"));
+    [x, y, w, h].forEach((q, i) => v.setInt16(6 + i * 2, q, true));
+    for (let i = 0; i < n; i++) v.setUint16(14 + i * 2, colour);
+    out.set(enc.encode("ch> \r\n"), 14 + n * 2);
+    this.push(out);
+  }
+  private setRefresh(on: boolean) {
+    clearInterval(this.refresh);
+    this.refresh = on ? setInterval(() => {
+      this.draw("fill", this.sweepX, 120, 8, 4, 0);
+      this.sweepX = (this.sweepX + 8) % 320;
+      this.draw("bulk", this.sweepX, 120, 8, 4, 0xffe0);
+    }, 50) : undefined;
+  }
+
   protected async write(bytes: Uint8Array): Promise<void> {
     if (this.closed) throw new Error("Simulator closed.");
     for (const b of bytes) {
@@ -61,10 +90,17 @@ export class HSimLink extends LinkBase {
       const cmd = this.line.trim();
       this.line = "";
       this.sent.push(cmd);
+      const [name, x, y] = cmd.split(/\s+/);
+      if (name === "capture") {
+        setTimeout(() => { this.push(new TextEncoder().encode("capture\r\n")); this.push(this.frame()); this.push(new TextEncoder().encode("ch> ")); }, 1);
+        continue;
+      }
+      if (name === "refresh") this.setRefresh(x === "on");
+      if (name === "touch" && this.refresh) this.draw("bulk", Math.min(312, Number(x)), Math.min(232, Number(y)), 8, 8, 0xf800);
       const reply = cmd + "\r\n" + this.run(cmd).map((l) => l + "\r\n").join("") + "ch> ";
       setTimeout(() => this.push(new TextEncoder().encode(reply)), cmd.startsWith("scan") ? 20 : 1);
     }
   }
 
-  async close(): Promise<void> { this.markClosed(); }
+  async close(): Promise<void> { this.setRefresh(false); this.markClosed(); }
 }

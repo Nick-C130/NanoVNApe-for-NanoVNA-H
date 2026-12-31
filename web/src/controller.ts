@@ -43,7 +43,7 @@ let closing: Promise<void> | null = null;
 
 function clearConnectionState() {
   const flashing = get().firmwareOpen ? get().flashing : false;
-  set({ status: "disconnected", info: null, linkKind: "", serial: "", vbat: null, running: false, continuous: false, bootloader: false, flashing, dataPlan: [] });
+  set({ status: "disconnected", info: null, linkKind: "", serial: "", vbat: null, running: false, continuous: false, bootloader: false, flashing, dataPlan: [], liveScreen: null });
 }
 
 function connectionLost(l: LinkBase) {
@@ -54,6 +54,7 @@ function connectionLost(l: LinkBase) {
   vna = null;
   abort?.abort();
   multiAbort?.abort();
+  liveAbort?.abort();
   clearConnectionState();
   if (get().firmwareOpen && !get().flashing && get().firmwareOk === null) {
     set({ firmwareDeviceGone: true, firmwareMessage: tr("The device disconnected. Close this window and reconnect it.") });
@@ -131,6 +132,7 @@ async function detectDriver(l: LinkBase): Promise<"nanovna" | "litevna"> {
 
 let multiSession: MultiCalSession | null = null;
 let multiAbort: AbortController | null = null;
+let liveAbort: AbortController | null = null;
 
 /* ------------------------------------------------------------------ connection */
 
@@ -425,6 +427,7 @@ export async function disconnect() {
   vna = null;
   abort?.abort();
   multiAbort?.abort();
+  liveAbort?.abort();
   clearConnectionState();
   set({ firmwareOpen: false, firmwareLibre: false, firmwareMismatch: false, firmwareOk: null, firmwareDeviceGone: false, firmwareMessage: "", flashing: false });
   if (!active) return;
@@ -446,7 +449,7 @@ export async function disconnect() {
  * page is going away, so queue the hand-back bytes directly.
  */
 export function disconnectNow() {
-  const l = link, device = vna;
+  const l = link, device = vna, wasLive = !!get().liveScreen;
   connectSeq++;
   reconnectTarget = null;
   resumeAfterReconnect = false;
@@ -454,6 +457,7 @@ export function disconnectNow() {
   vna = null;
   abort?.abort();
   multiAbort?.abort();
+  liveAbort?.abort();
   clearConnectionState();
   set({ firmwareOpen: false, firmwareLibre: false, firmwareMismatch: false, firmwareOk: null, firmwareDeviceGone: false, firmwareMessage: "", flashing: false });
   if (!l || isSimulator()) return;
@@ -461,6 +465,7 @@ export function disconnectNow() {
     // 8×NOP + "20 26 02": give the device screen back (never sent through the sweep registers).
     void l.send(new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0x20, 0x26, 0x02])).catch(() => undefined);
   }
+  if (device instanceof NanoVNA && wasLive) void l.send(new TextEncoder().encode("\rrefresh off\r")).catch(() => undefined);
   void l.close().catch(() => undefined);
 }
 
@@ -672,6 +677,50 @@ export async function screenshot() {
     while (vna === device && get().running) await sleep(20);
     if (vna === device) void startContinuous();
   }
+}
+
+let livePainter: ((px: Uint32Array) => void) | null = null;
+let livePixels: Uint32Array | null = null;
+/** The live-screen view registers here; it is given the latest picture straight away. */
+export function setLivePainter(fn: ((px: Uint32Array) => void) | null) {
+  livePainter = fn;
+  if (fn && livePixels) fn(livePixels);
+}
+export const hasLiveScreen = () => vna instanceof NanoVNA && vna.screenSize != null;
+export const stopLiveScreen = () => liveAbort?.abort();
+export const liveTouch = (x: number, y: number) => { if (vna instanceof NanoVNA) void vna.touch(x, y).catch(() => undefined); };
+export const liveRelease = (x: number, y: number) => { if (vna instanceof NanoVNA) void vna.release(x, y).catch(() => undefined); };
+
+/** Show and control the H's own screen. The app's sweeps stop meanwhile: the H sweeps by itself. */
+export async function startLiveScreen() {
+  const device = vna;
+  if (!(device instanceof NanoVNA) || !device.screenSize || get().liveScreen || (get().running && !get().continuous)) return;
+  const size = device.screenSize;
+  const wasRunning = get().continuous;
+  const ctl = new AbortController();
+  liveAbort = ctl;
+  livePixels = null;
+  set({ liveScreen: size });
+  if (wasRunning) stop();
+  while (vna === device && get().running) await sleep(20);
+  if (vna !== device) return;
+  set({ running: true, progress: 0 });
+  try {
+    await device.liveScreen((px) => { livePixels = px; livePainter?.(px); }, ctl.signal);
+  } catch (e) {
+    if (vna === device) log(tr("Live screen: {0}", errMsg(e)), "error");
+  }
+  if (liveAbort === ctl) liveAbort = null;
+  if (vna !== device) return;
+  // The bandwidth may have been changed on the H, so show what it is now. Power has no read-back: send ours.
+  try {
+    const nanoIfbw = await device.readBandwidth();
+    if (vna === device && nanoIfbw) set({ nanoIfbw });
+  } catch { /* shown value stays */ }
+  await device.setPower({ hf: get().power }).catch((e) => log(errMsg(e), "error"));
+  if (vna !== device) return;
+  set({ liveScreen: null, running: false });
+  if (wasRunning) void startContinuous();
 }
 
 export function getStats() { return vna?.stats ?? null; }
