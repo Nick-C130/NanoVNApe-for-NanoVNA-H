@@ -93,7 +93,7 @@
 #else
 // NanoVNApe for NanoVNA H: no room for both, so NanoVNApe replaces the stock menus and
 // trace display, and these stock features go to make space (about 96 KB of code fits)
-#define NANOVNAPE_VERSION "0.1.3"
+#define NANOVNAPE_VERSION "0.1.3-sd1"
 #define __NO_EXPERT__
 #undef __VNA_MEASURE_MODULE__   // the MEASURE menu (NanoVNApe has its own measurements)
 #undef __USE_SMOOTH__
@@ -102,6 +102,7 @@
 #undef __FLIP_DISPLAY__
 #undef __CAPTURE_RLE8__         // plain "capture" still works (NanoVNApe Companion)
 #undef __USE_SD_CARD__          // no S1P or S2P saving on the H; save from a PC over USB
+#define __SD_RAW_CAL__          // calibrations on the SD card, without a filesystem (cal_sd.c)
 #endif
 // Add Z normalization feature
 //#define __VNA_Z_RENORMALIZATION__
@@ -1335,6 +1336,9 @@ void     lcd_set_flip(bool flip);
 #endif
 
 void testLog(void);        // debug log
+#elif defined(__SD_RAW_CAL__)
+#include "../FatFs/ff.h"          // types only
+#include "../FatFs/diskio.h"
 #endif
 
 /*
@@ -1344,7 +1348,9 @@ void testLog(void);        // debug log
 #define PROPERTIES_MAGIC  0x434f4e54 // Properties magic value (allow reset on new properties version)
 
 #define NO_SAVE_SLOT      ((uint16_t)(-1))
-extern uint16_t lastsaveid;
+extern uint16_t lastsaveid;               // flash slot, SDC_ID(place on the SD card) or NO_SAVE_SLOT
+#define SDC_ID(k)         (0x100 | (k))
+#define IS_SDC_ID(id)     ((id) != NO_SAVE_SLOT && ((id) & 0x100))
 
 #define frequency0          current_props._frequency0
 #define frequency1          current_props._frequency1
@@ -1409,6 +1415,9 @@ get_sweep_frequency(uint16_t type)
 }
 
 int caldata_save(uint32_t id);
+void caldata_delete(uint32_t id);
+uint32_t props_checksum(const properties_t *p);
+void load_default_properties(void);
 int caldata_recall(uint32_t id);
 const properties_t *get_properties(uint32_t id);
 

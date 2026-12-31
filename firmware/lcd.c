@@ -1017,7 +1017,7 @@ void ili9341_test(int mode) {
 }
 #endif
 
-#ifdef __USE_SD_CARD__
+#if defined(__USE_SD_CARD__) || defined(__SD_RAW_CAL__)
 //*****************************************************
 //* SD functions and definitions
 //*****************************************************
@@ -1428,7 +1428,7 @@ static uint8_t SD_SendCmdData(uint8_t cmd, uint32_t arg, void *buff, int size) {
 //       diskio.c functions for file system library
 //*******************************************************
 // If enable RTC - get RTC time
-#if FF_FS_NORTC == 0
+#if FF_FS_NORTC == 0 && defined(__USE_SD_CARD__)
 DWORD get_fattime (void) {
   return rtc_get_FAT();
 }

@@ -71,7 +71,7 @@ static void sui_apply_theme(void) { memcpy(sui_pal, sui_themes[sui_theme ? 1 : 0
 #endif
 #define SUI_FH       FONT_GET_HEIGHT
 
-enum { SUI_HOME = 0, SUI_BANDS, SUI_WARN, SUI_CAL, SUI_SAVE, SUI_RESULT, SUI_SMITH, SUI_COAX, SUI_CABLE, SUI_CWARN, SUI_FAULT, SUI_IL, SUI_RX, SUI_SLOTS, SUI_SLOT, SUI_CONFIRM, SUI_HF, SUI_SETTINGS };
+enum { SUI_HOME = 0, SUI_BANDS, SUI_WARN, SUI_CAL, SUI_SAVE, SUI_RESULT, SUI_SMITH, SUI_COAX, SUI_CABLE, SUI_CWARN, SUI_FAULT, SUI_IL, SUI_RX, SUI_SLOTS, SUI_SLOT, SUI_CONFIRM, SUI_HF, SUI_SETTINGS, SUI_SDLIST };
 static uint8_t sui_screen = SUI_HOME;
 static int8_t  sui_focus  = -1;          // lever focus, -1 = none shown
 enum { P_ANT = 0, P_CAL, P_IL, P_RX };
@@ -172,6 +172,7 @@ static void sui_freq_range(char *buf, int len, freq_t f0, freq_t f1) {
 //------------------------------------------------------------------------------
 // Status bar: calibration state, sweep span, battery
 //------------------------------------------------------------------------------
+static void sui_cal_label(char *buf, int len, uint16_t id);   // "slot 2", "SD 40m", "not saved"
 static void sui_draw_status(void) {
   sui_fill(0, 0, LCD_WIDTH, SUI_STATUS_H, SUI_PANEL);
   sui_fill(0, SUI_STATUS_H - 1, LCD_WIDTH, 1, SUI_BORDER);
@@ -189,10 +190,10 @@ static void sui_draw_status(void) {
     plot_printf(buf, sizeof buf, "CAL in progress");
   else if (!cal)
     plot_printf(buf, sizeof buf, "NO CAL");
-  else if (lastsaveid != NO_SAVE_SLOT)
-    plot_printf(buf, sizeof buf, "CAL slot %d", lastsaveid);
-  else
-    plot_printf(buf, sizeof buf, "CAL not saved");
+  else {
+    char l[16]; sui_cal_label(l, sizeof l, lastsaveid);
+    plot_printf(buf, sizeof buf, "CAL %s", l);
+  }
   sui_text(tx, ty, buf, (cal || sui_screen == SUI_CAL) ? SUI_TEXT : SUI_RED, SUI_PANEL, 1);
 
   sui_freq_range(buf, sizeof buf, get_sweep_frequency(ST_START), get_sweep_frequency(ST_STOP));
@@ -390,39 +391,132 @@ static void sui_band_sweep(const sui_band_t *b, freq_t *start, freq_t *stop) {
   *stop  = b->hi + margin;
 }
 
-// Which calibration a band uses (same rule as NanoVNApe for SAA-2N V0.5.1, plus its proposed fix).
-// The first match wins:
-//  1. the calibration in use, if it covers the band and was just made by the wizard, or is
-//     unsaved (except one left running by deleting its slot, when a hand-loaded slot covers);
-//  2. the slot loaded by hand (Load in Saved cals), if it covers the band;
-//  3. the narrowest saved slot that covers it (tie: the slot in use, then the lowest number).
-// Returns a slot to load, -2 to keep the calibration in use, -1 for none (warning screen).
+// Which calibration a band uses. Only one made for exactly the sweep about to run counts as
+// "calibrated" (green dot, used without asking), because then every point is measured, not
+// interpolated. The first match wins:
+//  1. the calibration in use;
+//  2. the one loaded by hand (Load in Saved cals);
+//  3. the SD card;
+//  4. the lowest flash slot.
+// A calibration that only covers the band (All HF for 40 m) is used after a tap on "Use wider"
+// in the warning, or for Cable: the one in use if unsaved, then the hand-loaded one, then the
+// narrowest. Returns an id to load, -2 to keep the calibration in use, -1 for none.
 // thru: only calibrations with THRU count (Cable, Ins. loss).
-static int8_t sui_pin = -1;      // slot loaded by hand, -1 none (RAM only: lost at power-off)
+#ifdef __SD_RAW_CAL__
+#include "cal_sd.h"
+#else
+typedef struct { uint32_t f0, f1; uint16_t points, status; } sdc_info_t;
+#endif
+#define SUI_SD_HF     SUI_BAND_COUNT           // places on the card: the bands, All HF, Cable, custom ranges
+#define SUI_SD_CABLE  (SUI_BAND_COUNT + 1)
+#define SUI_SD_CUST   (SUI_BAND_COUNT + 2)
+static uint16_t   sui_pin = NO_SAVE_SLOT;      // loaded by hand (RAM only: lost at power-off)
+static sdc_info_t sui_pin_info;
 static bool sui_fresh;           // the wizard's calibration is in use for the measurement right after it
-static bool sui_orphan;          // in use, unsaved because its slot was deleted
-static bool sui_covers(const properties_t *p, freq_t lo, freq_t hi, uint16_t need) {
-  return p && (p->_cal_status & need) == need && p->_cal_frequency0 <= lo && p->_cal_frequency1 >= hi;
+static bool sui_wide;            // "Use wider" was tapped: covering is enough
+static void sui_edges(int band, freq_t *lo, freq_t *hi);
+
+// The sweep a band, All HF, Cable or custom range runs, and is calibrated over
+static void sui_sweep_range(int band, freq_t *lo, freq_t *hi) {
+  if (band >= 0) sui_band_sweep(&sui_bands[band], lo, hi);
+  else sui_edges(band, lo, hi);
 }
-static int sui_find_cal_ex(freq_t lo, freq_t hi, bool thru) {
-  uint16_t need = CALSTAT_APPLY | (thru ? CALSTAT_ET : 0);
-  if (lastsaveid != NO_SAVE_SLOT) sui_orphan = false;
-  bool live = (cal_status & need) == need && cal_frequency0 <= lo && cal_frequency1 >= hi;
-  bool pin = sui_pin >= 0 && sui_covers(get_properties(sui_pin), lo, hi, need);
-  if (live && (sui_fresh || (lastsaveid == NO_SAVE_SLOT && !(sui_orphan && pin)))) return -2;
-  int best = -1; freq_t best_span = 0;
-  if (pin) best = sui_pin;
-  else for (int i = 0; i < SAVEAREA_MAX; i++) {
-    const properties_t *p = get_properties(i);
-    if (!sui_covers(p, lo, hi, need)) continue;
-    freq_t span = p->_cal_frequency1 - p->_cal_frequency0;
-    if (best < 0 || span < best_span || (span == best_span && i == lastsaveid)) { best = i; best_span = span; }
+
+// What a flash slot or a place on the card holds; false when it is empty
+static bool sui_cal_info(uint16_t id, sdc_info_t *o) {
+#ifdef __SD_RAW_CAL__
+  if (IS_SDC_ID(id)) return sdc_info(id & 0xFF, o);
+#endif
+  const properties_t *p = get_properties(id);
+  if (!p) return false;
+  o->f0 = p->_cal_frequency0; o->f1 = p->_cal_frequency1; o->points = p->_sweep_points; o->status = p->_cal_status;
+  return true;
+}
+
+#ifdef __SD_RAW_CAL__
+static uint8_t sui_sd_state = SDC_NO_CARD;
+static int sui_sd_band(int k) { return k < SUI_BAND_COUNT ? k : k == SUI_SD_HF ? SUI_BAND_HF : k == SUI_SD_CABLE ? SUI_BAND_CABLE : -1; }
+
+// A band's place counts only while it holds that band's own sweep
+static bool sui_sd_ok(int k, uint32_t f0, uint32_t f1) {
+  if (k >= SUI_SD_CUST) return true;
+  freq_t lo, hi; sui_sweep_range(sui_sd_band(k), &lo, &hi);
+  return f0 == lo && f1 == hi;
+}
+static void sui_sd_scan(void) { sui_sd_state = sdc_scan(sui_sd_ok); }
+
+// Place for a band or range: its own, or for a custom range the one holding it.
+// spare: failing that, the first empty custom place. -1 when there is none
+static int sui_sd_place(int band, bool spare) {
+  if (band != -1) return band >= 0 ? band : band == SUI_BAND_HF ? SUI_SD_HF : SUI_SD_CABLE;
+  freq_t lo, hi; sui_sweep_range(-1, &lo, &hi);
+  int empty = -1;
+  for (int k = SDC_COUNT - 1; k >= SUI_SD_CUST; k--) {
+    sdc_info_t f;
+    if (!(sdc_have >> k & 1)) empty = k;
+    else if (sdc_info(k, &f) && f.f0 == lo && f.f1 == hi) return k;
   }
-  return live && (best < 0 || best == lastsaveid) ? -2 : best;
+  return spare ? empty : -1;
 }
-// Expert changed the calibration (CALIBRATE DONE, SAVE or RECALL): forget the hand-loaded slot
-void ui_simple_expert_cal(void) { sui_pin = -1; sui_orphan = false; }
-static int sui_find_cal(freq_t lo, freq_t hi) { return sui_find_cal_ex(lo, hi, false); }
+#endif
+
+static bool sui_covers(const sdc_info_t *p, freq_t lo, freq_t hi, uint16_t need, bool exact) {
+  return (p->status & need) == need && (exact ? p->f0 == lo && p->f1 == hi : p->f0 <= lo && p->f1 >= hi);
+}
+
+static int sui_find(int band, bool thru, bool wide) {
+  uint16_t need = CALSTAT_APPLY | (thru ? CALSTAT_ET : 0);
+  freq_t lo, hi; sui_sweep_range(band, &lo, &hi);
+  sdc_info_t live = {cal_frequency0, cal_frequency1, 0, cal_status}, f;
+  if (sui_covers(&live, lo, hi, need, !sui_fresh)) return -2;
+  if (sui_pin != NO_SAVE_SLOT && sui_covers(&sui_pin_info, lo, hi, need, true)) return sui_pin;
+#ifdef __SD_RAW_CAL__
+  int k = sui_sd_place(band, false);
+  if (k >= 0 && ((thru ? sdc_thru : sdc_have) >> k & 1)) return SDC_ID(k);
+#endif
+  for (int i = 0; i < SAVEAREA_MAX; i++)
+    if (sui_cal_info(i, &f) && sui_covers(&f, lo, hi, need, true)) return i;
+  if (!wide) return -1;
+
+  sui_edges(band, &lo, &hi);               // the band itself: the margins are trimmed to the calibration
+  bool use = sui_covers(&live, lo, hi, need, false);
+  if (use && lastsaveid == NO_SAVE_SLOT) return -2;
+  if (sui_pin != NO_SAVE_SLOT && sui_covers(&sui_pin_info, lo, hi, need, false)) return sui_pin == lastsaveid && use ? -2 : sui_pin;
+  int best = use ? -2 : -1; freq_t span = use ? cal_frequency1 - cal_frequency0 : 0xFFFFFFFF;
+  for (int i = 0; i < SAVEAREA_MAX; i++)
+    if (sui_cal_info(i, &f) && sui_covers(&f, lo, hi, need, false) && f.f1 - f.f0 < span) { best = i; span = f.f1 - f.f0; }
+#ifdef __SD_RAW_CAL__
+  for (k = SUI_SD_HF; k < SDC_COUNT; k++)  // a band's own calibration never covers another band
+    if (sui_cal_info(SDC_ID(k), &f) && sui_covers(&f, lo, hi, need, false) && f.f1 - f.f0 < span) { best = SDC_ID(k); span = f.f1 - f.f0; }
+#endif
+  return best;
+}
+// Expert changed the calibration (CALIBRATE DONE, SAVE or RECALL): forget the hand-loaded one
+void ui_simple_expert_cal(void) { sui_pin = NO_SAVE_SLOT; }
+
+// Make a saved calibration the one in use. On a card error correction is off, and the user is told
+static bool sui_load_cal(uint16_t id) {
+  bool ok = false;
+#ifdef __SD_RAW_CAL__
+  if (IS_SDC_ID(id)) ok = sdc_load(id & 0xFF) == SDC_OK;
+  else
+#endif
+  ok = caldata_recall(id) == 0;
+  if (!ok) {
+    lastsaveid = NO_SAVE_SLOT;
+    cal_status &= ~CALSTAT_APPLY;
+    ui_message_box("CALIBRATION", "Can't read it. No correction.", 2000);
+  }
+  request_to_redraw(REDRAW_CAL_STATUS);
+  return ok;
+}
+
+// Calibration for the measurement about to open
+static void sui_use_cal(bool thru) {
+  int id = sui_find(sui_band, thru, sui_wide || sui_band == SUI_BAND_CABLE);
+  if (id >= 0) sui_load_cal(id);
+  else if (id == -1) cal_status &= ~CALSTAT_APPLY;
+}
 
 static void sui_draw_band(int i, bool pressed) {
   sui_rect_t r; sui_band_rect(i, &r);
@@ -438,7 +532,7 @@ static void sui_draw_band(int i, bool pressed) {
   const sui_band_t *b = &sui_bands[i];
   int x = r.x + (LCD_WIDTH == 320 ? 6 : 8);
   sui_text(x, r.y + (LCD_WIDTH == 320 ? 2 : 3), b->name, SUI_TEXT, fill, 2);
-  if (sui_find_cal_ex(b->lo, b->hi, sui_purpose == P_IL) != -1) // a calibration exists for this band
+  if (sui_find(i, sui_purpose == P_IL, false) != -1)   // this band itself is calibrated
     sui_fill(x + sui_text_width(b->name, 2) + (LCD_WIDTH == 320 ? 4 : 5), r.y + (LCD_WIDTH == 320 ? 9 : 11), 6, 6, SUI_GREEN);
   uint32_t lo = b->lo / 1000, hi = b->hi / 1000;   // kHz
   if (hi < 100000)
@@ -461,7 +555,7 @@ static void sui_draw_hf_row(bool pressed) {
   sui_frame(&sui_hf_rect, fill, SUI_ACCENT, foc ? 3 : 1);
   int ty = (sui_hf_rect.h - 2 * SUI_FH) / 2;
   sui_text(sui_hf_rect.x + SUI_T(12, 10), sui_hf_rect.y + ty, "All HF", SUI_TEXT, fill, 2);
-  if (sui_find_cal_ex(1800000U, 30000000U, sui_purpose == P_IL) != -1)
+  if (sui_find(SUI_BAND_HF, sui_purpose == P_IL, false) != -1)
     sui_fill(sui_hf_rect.x + SUI_T(18, 16) + sui_text_width("All HF", 2), sui_hf_rect.y + ty + 8, 6, 6, SUI_GREEN);
   char t[32]; plot_printf(t, sizeof t, "1.80-30.00 MHz, %d points", SUI_HF_POINTS);
   sui_text(sui_hf_rect.x + sui_hf_rect.w - SUI_T(12, 10) - sui_text_width(t, 1), sui_hf_rect.y + (sui_hf_rect.h - SUI_FH + 1) / 2, t, SUI_MUTED, fill, 1);
@@ -494,15 +588,20 @@ static void sui_draw_bands(void) {
 static const sui_rect_t sui_warn_box  = {  6,  24, 308, 212};
 static const sui_rect_t sui_warn_btn[2] = {{ 14, 184, 178, 44}, {198, 184, 108, 44}};
 #define SUI_WX 16                        // text inside the box
-static const int16_t sui_warn_y[7] = {32, 62, 76, 92, 106, 124, 0};
+static const sui_rect_t sui_warn_wide = { 14, 118, 292, 48};      // "Use wider", above the other two
+static const int16_t sui_warn_y[7] = {32, 62, 76, 98, 112, 130, 0};
 #else
 static const sui_rect_t sui_warn_box  = { 30,  56, 420, 200};
 static const sui_rect_t sui_warn_btn[2] = {{ 46, 196, 230, 48}, {286, 196, 148, 48}};
 #define SUI_WX 46
+static const sui_rect_t sui_warn_wide = { 46, 158, 388, 34};
 static const int16_t sui_warn_y[7] = {72, 110, 126, 144, 158, 174, 0};
 #endif
 
+static int sui_warn_id = -1;             // wider calibration on offer, as sui_find returns it
+
 static void sui_draw_warn_buttons(int pressed) {
+  if (sui_warn_id != -1) sui_button(&sui_warn_wide, "Use wider cal", false, pressed == 3, sui_focus == 3);
   sui_button(&sui_warn_btn[0], sui_purpose == P_IL ? "Back" : "Measure anyway", false, pressed == 1, sui_focus == 1);
   sui_button(&sui_warn_btn[1], "Calibrate", true, pressed == 2, sui_focus == 2);
 }
@@ -511,17 +610,23 @@ static void sui_target_range(freq_t *lo, freq_t *hi);
 
 static void sui_draw_warn(void) {
   char buf[48];
-  freq_t lo, hi; sui_target_range(&lo, &hi);
   bool il = sui_purpose == P_IL;
+  freq_t lo, hi; sui_sweep_range(sui_band, &lo, &hi);
+  sui_warn_id = sui_find(sui_band, il, true);
   sui_fill(0, SUI_STATUS_H, LCD_WIDTH, LCD_HEIGHT - SUI_STATUS_H, SUI_BG);
   sui_draw_status();
   sui_frame(&sui_warn_box, SUI_PANEL, SUI_RED, 1);
   plot_printf(buf, sizeof buf, il ? "%s: no THRU cal" : "%s has no calibration", sui_band >= 0 ? sui_bands[sui_band].name : (sui_band == SUI_BAND_HF ? "All HF" : "Range"));
   sui_text(SUI_WX, sui_warn_y[0], buf, SUI_TEXT, SUI_PANEL, 2);
   sui_freq_range(buf, sizeof buf, lo, hi);
-  const char *what = il ? "No saved cal with THRU covers" : "No saved calibration covers";
+  const char *what = il ? "Not calibrated with THRU for exactly" : "Not calibrated for exactly";
   sui_text(SUI_WX, sui_warn_y[1], what, SUI_MUTED, SUI_PANEL, 1);
   sui_text(SUI_WX, sui_warn_y[2], buf, SUI_TEXT, SUI_PANEL, 1);
+  if (sui_warn_id != -1) {
+    sui_text(SUI_WX, sui_warn_y[3], "A wider calibration covers it, less precisely.", SUI_MUTED, SUI_PANEL, 1);
+    sui_draw_warn_buttons(0);
+    return;
+  }
   if (il) {
     sui_text(SUI_WX, sui_warn_y[3], "Insertion loss needs THRU. Calibrate", SUI_MUTED, SUI_PANEL, 1);
     sui_text(SUI_WX, sui_warn_y[4], "with a short barrel between CH0 and CH1.", SUI_MUTED, SUI_PANEL, 1);
@@ -662,7 +767,20 @@ static const sui_rect_t sui_slot_up     = {422, 186,  48, 48};
 #endif
 
 // Default slot: one holding this exact range, else the first empty one, else 0
+// On the H a card comes first: SUI_TO_SD, the band's own place on it.
+#define SUI_TO_SD    SAVEAREA_MAX
+#ifdef __SD_RAW_CAL__
+static int8_t sui_sd_k = -1;      // place on the card for the calibration just made, -1 none
+#define SUI_SAVE_CHOICES (SAVEAREA_MAX + (sui_sd_k >= 0))
+#else
+#define SUI_SAVE_CHOICES SAVEAREA_MAX
+#endif
 static int sui_default_slot(void) {
+#ifdef __SD_RAW_CAL__
+  sui_sd_scan();
+  sui_sd_k = sui_sd_state == SDC_OK ? sui_sd_place(sui_band, true) : -1;
+  if (sui_sd_k >= 0) return SUI_TO_SD;
+#endif
   int empty = -1;
   for (int i = 0; i < SAVEAREA_MAX; i++) {
     const properties_t *p = get_properties(i);
@@ -676,6 +794,15 @@ static void sui_draw_slot(void) {
   char buf[48], range[32];
   int sy = sui_slot_down.y;
   sui_fill(SUI_SLOT_TX, sy, SUI_SLOT_TW, sui_slot_down.h, SUI_BG);
+#ifdef __SD_RAW_CAL__
+  if (sui_slot == SUI_TO_SD) {
+    sui_text(SUI_SLOT_TX + (SUI_SLOT_TW - sui_text_width("Save to SD card", 2)) / 2, sy + 2, "Save to SD card", SUI_TEXT, SUI_BG, 2);
+    char l[16]; sui_cal_label(l, sizeof l, SDC_ID(sui_sd_k));
+    plot_printf(buf, sizeof buf, "%s %s", sdc_have >> sui_sd_k & 1 ? "updates" : "new:", l);
+    sui_text(SUI_SLOT_TX + (SUI_SLOT_TW - sui_text_width(buf, 1)) / 2, sy + sui_slot_down.h - SUI_FH - 5, buf, SUI_MUTED, SUI_BG, 1);
+    return;
+  }
+#endif
   plot_printf(buf, sizeof buf, "Save to slot %d", sui_slot);
   sui_text(SUI_SLOT_TX + (SUI_SLOT_TW - sui_text_width(buf, 2)) / 2, sy + 2, buf, SUI_TEXT, SUI_BG, 2);
   const properties_t *p = get_properties(sui_slot);
@@ -719,7 +846,12 @@ static void sui_draw_save(void) {
   plot_printf(buf, sizeof buf, "%s, %s, %d points", sui_band >= 0 ? sui_bands[sui_band].name : (sui_band == SUI_BAND_CABLE ? "Cable" : (sui_band == SUI_BAND_HF ? "All HF" : "Custom")), range, cal_sweep_points);
   sui_text(sx, ly[1], buf, SUI_TEXT, SUI_BG, 1);
   sui_text(sx, ly[2], sui_done_mask & 8 ? "OPEN, SHORT, LOAD and THRU measured." : "OPEN, SHORT and LOAD measured; THRU skipped.", SUI_MUTED, SUI_BG, 1);
-  sui_text(sx, ly[3], LCD_WIDTH == 320 ? "Saved slots load when you pick a band." : "Saved slots load automatically when you pick a band.", SUI_MUTED, SUI_BG, 1);
+#ifdef __SD_RAW_CAL__
+  if (sui_sd_state == SDC_BAD_LAYOUT || sui_sd_state == SDC_ERROR)
+    sui_text(sx, ly[3], sui_sd_state == SDC_ERROR ? "SD card: can't read it." : "SD card: no room before its first partition.", SUI_RED, SUI_BG, 1);
+  else
+#endif
+  sui_text(sx, ly[3], LCD_WIDTH == 320 ? "Saved cals load when you pick that band." : "Saved slots load automatically when you pick a band.", SUI_MUTED, SUI_BG, 1);
   sui_fill(SUI_T(10, 4), ly[4], LCD_WIDTH - 2 * SUI_T(10, 4), 1, SUI_BORDER);
   sui_draw_slot();
   sui_draw_save_controls(0);
@@ -1232,7 +1364,7 @@ static uint16_t sui_prev_points;           // sweep points before the cable scre
 static int sui_vf(void) { return sui_coax_sel < SUI_COAX_COUNT ? sui_coax[sui_coax_sel].vf : sui_vf_custom; }
 
 // Calibration with THRU covering the cable sweep (-2 = current, -1 = none): the same rule as the bands
-static int sui_find_cable_cal(void) { return sui_find_cal_ex(SUI_CBL_F0, SUI_CBL_F1, true); }
+static int sui_find_cable_cal(void) { return sui_find(SUI_BAND_CABLE, true, true); }
 
 static void sui_cable_sweep(void) {
   set_sweep_frequency(ST_START, SUI_CBL_F0);
@@ -1488,14 +1620,13 @@ static void sui_draw_cable_warn(void) {
 }
 
 static void sui_cable_start(void) {
-  int slot = sui_find_cable_cal();
-  if (slot >= 0) caldata_recall(slot);
+  sui_band = SUI_BAND_CABLE;
+  sui_use_cal(true);
   sui_cable_sweep();
   for (int t = 2; t < TRACES_MAX; t++) set_trace_enable(t, false);
   set_trace_type(0, TRC_LOGMAG, 1);  set_trace_enable(0, true);
   set_trace_type(1, TRC_SWR, 0);     set_trace_enable(1, true);
   props_mode &= ~TD_MARKER_TRACK;
-  sui_band = SUI_BAND_CABLE;
   sui_goto(SUI_CABLE);
 }
 
@@ -1764,12 +1895,14 @@ static const sui_rect_t sui_xy_plot = {34, 96, 436, 140};
 static uint8_t sui_kp_stage;                 // custom range entry: 0 none, 1 start, 2 stop
 
 // Range being measured: the band itself, or the custom start/stop
-static void sui_target_range(freq_t *lo, freq_t *hi) {
-  if (sui_band >= 0) { *lo = sui_bands[sui_band].lo; *hi = sui_bands[sui_band].hi; }
-  else if (sui_band == SUI_BAND_HF) { *lo = 1800000U; *hi = 30000000U; }
+static void sui_edges(int band, freq_t *lo, freq_t *hi) {
+  if (band >= 0) { *lo = sui_bands[band].lo; *hi = sui_bands[band].hi; }
+  else if (band == SUI_BAND_HF)    { *lo = 1800000U;   *hi = 30000000U; }
+  else if (band == SUI_BAND_CABLE) { *lo = SUI_CBL_F0; *hi = SUI_CBL_F1; }
   else if (sui_cust_hi > sui_cust_lo) { *lo = sui_cust_lo; *hi = sui_cust_hi; }
   else { *lo = get_sweep_frequency(ST_START); *hi = get_sweep_frequency(ST_STOP); }
 }
+static void sui_target_range(freq_t *lo, freq_t *hi) { sui_edges(sui_band, lo, hi); }
 
 // Fractional point index of a plot column
 static float sui_col_index(int col, int w) { return (float)col * (sweep_points - 1) / (w - 1); }
@@ -2102,8 +2235,7 @@ static void sui_measure_xy(uint8_t purpose, bool with_cal) {
   if (sui_band >= 0) sui_band_sweep(&sui_bands[sui_band], &start, &stop);
   else { start = lo; stop = hi; }
   if (with_cal) {
-    int slot = sui_find_cal_ex(lo, hi, purpose == P_IL);
-    if (slot >= 0) caldata_recall(slot);
+    sui_use_cal(purpose == P_IL);
     if (cal_status & CALSTAT_APPLY) {
       if (start < cal_frequency0) start = cal_frequency0;
       if (stop  > cal_frequency1) stop  = cal_frequency1;
@@ -2129,8 +2261,7 @@ static void sui_measure_xy(uint8_t purpose, bool with_cal) {
 
 // After a band or custom range is chosen for insertion loss or R + jX
 static void sui_open_measure(void) {
-  freq_t lo, hi; sui_target_range(&lo, &hi);
-  if (sui_find_cal_ex(lo, hi, sui_purpose == P_IL) == -1) sui_goto(SUI_WARN);
+  if (sui_find(sui_band, sui_purpose == P_IL, false) == -1) sui_goto(SUI_WARN);
   else sui_measure_xy(sui_purpose, true);
 }
 
@@ -2166,7 +2297,7 @@ static bool sui_keypad_done(int result) {
   if (b <= a) { sui_goto(SUI_BANDS); return true; }   // zero span: nothing to measure
   sui_cust_lo = a; sui_cust_hi = b;
   if (sui_for_cal)               { sui_cal_for = P_ANT; sui_start_cal(-1); }
-  else if (sui_purpose == P_ANT) { if (sui_find_cal(a, b) == -1) sui_goto(SUI_WARN); else sui_measure_band(NULL, true); }
+  else if (sui_purpose == P_ANT) { if (sui_find(-1, false, false) == -1) sui_goto(SUI_WARN); else sui_measure_band(NULL, true); }
   else                           sui_open_measure();
   return true;
 }
@@ -2182,7 +2313,7 @@ static bool sui_keypad_done(int result) {
 typedef struct { uint32_t magic; char name[SUI_NAME_LEN]; } sui_name_t;
 _Static_assert(sizeof(properties_t) + 32 <= SAVE_PROP_CONFIG_SIZE, "no room for slot names");
 
-static uint8_t sui_sel_slot;                 // slot open on the detail screen
+static uint16_t sui_sel_slot;                // slot open on the detail screen
 enum { CONF_DELETE = 1, CONF_REPLACE };
 static uint8_t sui_confirm;
 
@@ -2218,17 +2349,35 @@ static void sui_save_slot(int id) {
   if (p && old && p->_cal_frequency0 == cal_frequency0 && p->_cal_frequency1 == cal_frequency1)
     strncpy(keep, old, SUI_NAME_LEN - 1);
   if (caldata_save(id) != 0) return;
-  if (sui_pin == id) sui_pin = -1;                    // overwritten: no longer the slot loaded by hand
+  if (sui_pin == id) sui_pin = NO_SAVE_SLOT;          // overwritten: no longer the slot loaded by hand
   if (keep[0]) sui_write_slot_name(id, keep);
   else if (sui_slot_name(id)) sui_write_slot_name(id, NULL);   // don't rely on the save erasing the tail
   request_to_redraw(REDRAW_BACKUP | REDRAW_CAL_STATUS);
 }
 
 static void sui_delete_slot(int id) {
-  flash_erase_pages(sui_slot_addr(id), SAVE_PROP_CONFIG_SIZE);
-  if (lastsaveid == id) { lastsaveid = NO_SAVE_SLOT; sui_orphan = true; }  // stays in use, just not saved
-  if (sui_pin == id) sui_pin = -1;
-  request_to_redraw(REDRAW_CAL_STATUS);
+#ifdef __SD_RAW_CAL__
+  if (IS_SDC_ID(id)) {
+    if (sdc_delete(id & 0xFF) != SDC_OK) { ui_message_box("SD CARD", "Not deleted", 2000); return; }
+  } else
+#endif
+  caldata_delete(id);
+  if (lastsaveid == id) { lastsaveid = NO_SAVE_SLOT; cal_status &= ~CALSTAT_APPLY; }   // gone from use too
+  if (sui_pin == id) sui_pin = NO_SAVE_SLOT;
+  request_to_redraw(REDRAW_BACKUP | REDRAW_CAL_STATUS);
+}
+
+static void sui_cal_label(char *buf, int len, uint16_t id) {
+#ifdef __SD_RAW_CAL__
+  if (IS_SDC_ID(id)) {
+    int k = id & 0xFF;
+    if (k >= SUI_SD_CUST) plot_printf(buf, len, "SD custom %d", k - SUI_SD_CUST + 1);
+    else plot_printf(buf, len, "SD %s", k < SUI_BAND_COUNT ? sui_bands[k].name : k == SUI_SD_HF ? "All HF" : "Cable");
+    return;
+  }
+#endif
+  if (id == NO_SAVE_SLOT) plot_printf(buf, len, "not saved");
+  else plot_printf(buf, len, "slot %d", id);
 }
 
 // Called by the firmware keypad (KM_SLOT_NAME) when a name is entered
@@ -2255,38 +2404,87 @@ static void sui_slot_rect(int i, sui_rect_t *r) {   // i = 0..7
 #endif
 }
 
-static void sui_draw_slot_cell(int id, bool pressed) {
-  sui_rect_t r; sui_slot_rect(id, &r);
+static void sui_draw_cal_cell(int cell, int id, bool pressed) {
+  sui_rect_t r; sui_slot_rect(cell, &r);
   char buf[40], t[12];
-  const properties_t *p = get_properties(id);
-  bool foc = sui_focus == id + 1, act = sui_slot_active(id);
+  sdc_info_t info; const sdc_info_t *p = sui_cal_info(id, &info) ? &info : NULL;
+  bool foc = sui_focus == cell + 1, act = sui_slot_active(id);
   pixel_t fill = pressed ? SUI_BORDER : (p ? SUI_PANEL : SUI_BG);
   sui_frame(&r, fill, (foc || act) ? (act && !foc ? SUI_GREEN : SUI_ACCENT) : SUI_BORDER, (foc || act) ? 2 : 1);
-  const char *nm = p ? sui_slot_name(id) : NULL;
-  if (nm) plot_printf(buf, sizeof buf, "%s", nm); else plot_printf(buf, sizeof buf, "Slot %d", id);
+  const char *nm = p && id < SAVEAREA_MAX ? sui_slot_name(id) : NULL;
+  if (nm) plot_printf(buf, sizeof buf, "%s", nm);
+  else if (id < SAVEAREA_MAX) plot_printf(buf, sizeof buf, "Slot %d", id);
+  else sui_cal_label(buf, sizeof buf, id);
   const int px = SUI_T(8, 6), sub = r.h - SUI_FH - (LCD_WIDTH == 320 ? 4 : 6);
   int size = sui_text_width(buf, 2) <= r.w - 40 ? 2 : 1;
   sui_text(r.x + px, r.y + (size == 2 ? SUI_T(5, 2) : SUI_T(10, 6)), buf, p ? SUI_TEXT : SUI_DIM, fill, size);
   if (nm) { plot_printf(t, sizeof t, "%d", id); sui_text(r.x + r.w - 10 - sui_text_width(t, 1), r.y + SUI_T(8, 4), t, SUI_MUTED, fill, 1); }
   if (act) sui_fill(r.x + r.w - 26, r.y + SUI_T(10, 6), 6, 6, SUI_GREEN);
   if (!p) { sui_text(r.x + px, r.y + sub, "empty", SUI_DIM, fill, 1); return; }
-  char rng[28]; sui_range_short(rng, sizeof rng, p->_cal_frequency0, p->_cal_frequency1);
-  plot_printf(buf, sizeof buf, "%s, %d%s", rng, p->_sweep_points, (p->_cal_status & CALSTAT_ET) ? ", THRU" : "");
+  char rng[28]; sui_range_short(rng, sizeof rng, p->f0, p->f1);
+  plot_printf(buf, sizeof buf, "%s, %d%s", rng, p->points, (p->status & CALSTAT_ET) ? ", THRU" : "");
   if (sui_text_width(buf, 1) > r.w - 2 * px)    // H: drop the point count before cutting the range
-    plot_printf(buf, sizeof buf, "%s%s", rng, (p->_cal_status & CALSTAT_ET) ? ", THRU" : "");
+    plot_printf(buf, sizeof buf, "%s%s", rng, (p->status & CALSTAT_ET) ? ", THRU" : "");
   sui_text(r.x + px, r.y + sub, buf, SUI_MUTED, fill, 1);
 }
 
+static void sui_draw_slot_cell(int id, bool pressed) { sui_draw_cal_cell(id, id, pressed); }
+
+#ifdef __SD_RAW_CAL__
+// --- calibrations on the card: items 0 back, 1..6 entries, 7 / 8 previous / next page
+#define SUI_SD_PAGE 6
+#define SUI_SD_ITEM (SAVEAREA_MAX + 1)          // "SD card" button on the slot list
+static uint8_t sui_sd_page;
+static int sui_sd_total(void) { int n = 0; for (uint32_t m = sdc_have; m; m &= m - 1) n++; return n; }
+
+// n-th calibration on the card, -1 past the last
+static int sui_sd_nth(int n) {
+  for (int k = 0; k < SDC_COUNT; k++) if ((sdc_have >> k & 1) && n-- == 0) return k;
+  return -1;
+}
+static bool sui_sd_item_enabled(int item) {
+  if (item == 0) return true;
+  if (item == 7) return sui_sd_page > 0;
+  if (item == 8) return sui_sd_nth((sui_sd_page + 1) * SUI_SD_PAGE) >= 0;
+  return sui_sd_nth(sui_sd_page * SUI_SD_PAGE + item - 1) >= 0;
+}
+static void sui_draw_sd_item(int item, bool pressed) {
+  if (!sui_sd_item_enabled(item)) return;
+  sui_rect_t r; sui_slot_rect(item - 1, &r);
+  if (item == 0)     sui_draw_back(pressed, false);
+  else if (item > 6) sui_button(&r, item == 7 ? "Previous" : "Next", false, pressed, sui_focus == item);
+  else sui_draw_cal_cell(item - 1, SDC_ID(sui_sd_nth(sui_sd_page * SUI_SD_PAGE + item - 1)), pressed);
+}
+static void sui_draw_sd_list(void) {
+  if (sui_sd_page * SUI_SD_PAGE >= sui_sd_total()) sui_sd_page = 0;     // the last page was emptied
+  char buf[16]; plot_printf(buf, sizeof buf, "%d of %d", sui_sd_total(), SDC_COUNT);
+  sui_draw_header("SD card", buf, false);
+  if (sui_sd_total() == 0)
+    sui_text(6, 60, sui_sd_state == SDC_OK ? "No calibrations on this card yet." :
+                    sui_sd_state == SDC_NO_CARD ? "No card found." :
+                    sui_sd_state == SDC_ERROR ? "Can't read this card." :
+                    "No room on this card. Format it as FAT32.", SUI_MUTED, SUI_BG, 1);
+  for (int i = 1; i <= 8; i++) sui_draw_sd_item(i, false);
+}
+static void sui_draw_sd_button(bool pressed) {
+  sui_rect_t r; sui_slot_rect(SAVEAREA_MAX + 1, &r); r.w = LCD_WIDTH - 2 * r.x;
+  char buf[24]; plot_printf(buf, sizeof buf, "SD card: %d saved", sui_sd_total());
+  sui_button(&r, buf, false, pressed, sui_focus == SUI_SD_ITEM);
+}
+#endif
+
 static void sui_draw_slots(void) {
   sui_draw_header(SUI_T("Saved calibrations", "Saved cals"), NULL, false);
+#ifdef __SD_RAW_CAL__
+  sui_draw_sd_button(false);
+#endif
   for (int i = 0; i < SAVEAREA_MAX; i++) sui_draw_slot_cell(i, false);
   if (SAVEAREA_MAX < 8) {                      // next cell: what is in use now (7 on the H4, 5 on the H)
     sui_rect_t r; sui_slot_rect(SAVEAREA_MAX, &r);
     char buf[32];
     sui_text(r.x + SUI_T(8, 6), r.y + SUI_T(8, 3), "In use now", SUI_MUTED, SUI_BG, 1);
-    if (!(cal_status & CALSTAT_APPLY))   plot_printf(buf, sizeof buf, "no calibration");
-    else if (lastsaveid != NO_SAVE_SLOT) plot_printf(buf, sizeof buf, "slot %d", lastsaveid);
-    else                                 plot_printf(buf, sizeof buf, "not saved");
+    if (!(cal_status & CALSTAT_APPLY))   plot_printf(buf, sizeof buf, SUI_T("no calibration", "none"));
+    else                                 sui_cal_label(buf, sizeof buf, lastsaveid);
     sui_text(r.x + SUI_T(8, 6), r.y + SUI_T(24, 16), buf, SUI_TEXT, SUI_BG, 2);
   }
 }
@@ -2299,7 +2497,8 @@ static const sui_rect_t sui_slot_btn[5] = {{0}, {10, 196, 225, 52}, {245, 196, 2
 #endif
 
 static bool sui_slot_item_enabled(int item) {
-  bool full = get_properties(sui_sel_slot) != NULL;
+  sdc_info_t f; bool full = sui_cal_info(sui_sel_slot, &f);
+  if (sui_sel_slot >= SAVEAREA_MAX && (item == 2 || item == 3)) return false;   // SD card: Load and Delete only
   if (item == 1 || item == 3 || item == 4) return full;
   if (item == 2) return (cal_status & CALSTAT_APPLY) != 0;
   return true;
@@ -2319,9 +2518,10 @@ static void sui_draw_slot_buttons(int pressed) {
 
 static void sui_draw_slot_detail(void) {
   char buf[48], rng[32];
-  plot_printf(buf, sizeof buf, "Slot %d", sui_sel_slot);
+  if (sui_sel_slot < SAVEAREA_MAX) plot_printf(buf, sizeof buf, "Slot %d", sui_sel_slot);
+  else sui_cal_label(buf, sizeof buf, sui_sel_slot);
   sui_draw_header(buf, sui_slot_active(sui_sel_slot) ? "in use now" : NULL, false);
-  const properties_t *p = get_properties(sui_sel_slot);
+  sdc_info_t info; const sdc_info_t *p = sui_cal_info(sui_sel_slot, &info) ? &info : NULL;
 #ifdef SUI_H
   const int dx = 6; const int16_t dy[6] = {60, 86, 58, 84, 98, 114};
 #else
@@ -2331,14 +2531,14 @@ static void sui_draw_slot_detail(void) {
     sui_text(dx, dy[0], "Empty", SUI_DIM, SUI_BG, 2);
     sui_text(dx, dy[1], (cal_status & CALSTAT_APPLY) ? "Save current stores the calibration in use now." : "Calibrate first, then save it here.", SUI_MUTED, SUI_BG, 1);
   } else {
-    const char *nm = sui_slot_name(sui_sel_slot);
-    sui_text(dx, dy[2], nm ? nm : "No name", nm ? SUI_TEXT : SUI_DIM, SUI_BG, 2);
-    sui_freq_range(rng, sizeof rng, p->_cal_frequency0, p->_cal_frequency1);
+    const char *nm = sui_sel_slot < SAVEAREA_MAX ? sui_slot_name(sui_sel_slot) : NULL;
+    sui_text(dx, dy[2], nm ? nm : sui_sel_slot < SAVEAREA_MAX ? "No name" : "On the SD card", nm ? SUI_TEXT : SUI_DIM, SUI_BG, 2);
+    sui_freq_range(rng, sizeof rng, p->f0, p->f1);
     sui_text(dx, dy[3], rng, SUI_TEXT, SUI_BG, 1);
-    plot_printf(buf, sizeof buf, "%d points, %s", p->_sweep_points, (p->_cal_status & CALSTAT_ET) ? "with THRU (S11 and S21)" : "no THRU (S11 only)");
+    plot_printf(buf, sizeof buf, "%d points, %s", p->points, (p->status & CALSTAT_ET) ? "with THRU (S11 and S21)" : "no THRU (S11 only)");
     sui_text(dx, dy[4], buf, SUI_MUTED, SUI_BG, 1);
-    sui_text(dx, dy[5], "Load makes it the calibration in use. Bands it", SUI_MUTED, SUI_BG, 1);
-    sui_text(dx, dy[5] + 14, "covers then use it before any other slot.", SUI_MUTED, SUI_BG, 1);
+    sui_text(dx, dy[5], "Load makes it the calibration in use. The band or", SUI_MUTED, SUI_BG, 1);
+    sui_text(dx, dy[5] + 14, "range it was made for then uses it first.", SUI_MUTED, SUI_BG, 1);
   }
   sui_draw_slot_buttons(0);
 }
@@ -2351,15 +2551,16 @@ static void sui_draw_confirm_buttons(int pressed) {
 
 static void sui_draw_confirm(void) {
   char buf[48], rng[32];
-  const properties_t *p = get_properties(sui_sel_slot);
+  sdc_info_t info; const sdc_info_t *p = sui_cal_info(sui_sel_slot, &info) ? &info : NULL;
   sui_fill(0, SUI_STATUS_H, LCD_WIDTH, LCD_HEIGHT - SUI_STATUS_H, SUI_BG);
   sui_draw_status();
   sui_frame(&sui_warn_box, SUI_PANEL, SUI_RED, 1);
-  plot_printf(buf, sizeof buf, "%s slot %d?", sui_confirm == CONF_DELETE ? "Delete" : "Replace", sui_sel_slot);
+  sui_cal_label(rng, sizeof rng, sui_sel_slot);
+  plot_printf(buf, sizeof buf, "%s %s?", sui_confirm == CONF_DELETE ? "Delete" : "Replace", rng);
   sui_text(SUI_WX, sui_warn_y[0], buf, SUI_TEXT, SUI_PANEL, 2);
-  const char *nm = sui_slot_name(sui_sel_slot);
+  const char *nm = sui_sel_slot < SAVEAREA_MAX ? sui_slot_name(sui_sel_slot) : NULL;
   if (p) {
-    sui_freq_range(rng, sizeof rng, p->_cal_frequency0, p->_cal_frequency1);
+    sui_freq_range(rng, sizeof rng, p->f0, p->f1);
     plot_printf(buf, sizeof buf, "It holds %s%s%s", nm ? nm : "", nm ? ", " : "", rng);
     sui_text(SUI_WX, sui_warn_y[1], buf, SUI_MUTED, SUI_PANEL, 1);
   }
@@ -2537,8 +2738,7 @@ static void sui_draw_hf(void) {
 static void sui_hf_start(bool with_cal) {
   sui_band = SUI_BAND_HF;
   if (with_cal) {
-    int slot = sui_find_cal(SUI_HF_F0, SUI_HF_F1);
-    if (slot >= 0) caldata_recall(slot);
+    sui_use_cal(false);
   } else {
     cal_status &= ~CALSTAT_APPLY;
     request_to_redraw(REDRAW_CAL_STATUS);
@@ -2557,7 +2757,7 @@ static void sui_hf_zoom(int k) {
   if (sui_prev_points) { set_sweep_points(sui_prev_points); sui_prev_points = 0; }
   sui_band = k;
   sui_purpose = P_ANT;
-  if (sui_find_cal(sui_bands[k].lo, sui_bands[k].hi) == -1) sui_goto(SUI_WARN);
+  if (sui_find(k, false, false) == -1) sui_goto(SUI_WARN);
   else sui_measure_band(&sui_bands[k], true);
 }
 
@@ -2829,6 +3029,9 @@ static void sui_draw_screen(void) {
     case SUI_SLOTS: sui_draw_slots(); break;
     case SUI_SLOT:  sui_draw_slot_detail(); break;
     case SUI_CONFIRM: sui_draw_confirm(); break;
+#ifdef __SD_RAW_CAL__
+    case SUI_SDLIST: sui_draw_sd_list(); break;
+#endif
     case SUI_HF:    sui_draw_hf();    break;
     case SUI_SETTINGS: sui_draw_settings(); break;
     default:        sui_draw_save();  break;
@@ -2841,6 +3044,9 @@ static void sui_goto(uint8_t screen) {
     set_sweep_points(sui_prev_points);
     sui_prev_points = 0;
   }
+#ifdef __SD_RAW_CAL__
+  if (screen == SUI_BANDS || screen == SUI_SLOTS) sui_sd_scan();   // the card may have been swapped
+#endif
   sui_screen = screen;
   sui_focus = -1;
   sui_draw_screen();
@@ -2854,8 +3060,7 @@ static void sui_measure_band(const sui_band_t *b, bool with_cal) {
   if (b) { lo = b->lo; hi = b->hi; sui_band_sweep(b, &start, &stop); }
   else   { sui_target_range(&lo, &hi); start = lo; stop = hi; }
   if (with_cal) {
-    int slot = sui_find_cal(lo, hi);
-    if (slot >= 0) caldata_recall(slot);   // loads that slot's calibration (and its settings)
+    sui_use_cal(false);                    // loads that slot's calibration (and its settings)
     if (cal_status & CALSTAT_APPLY) {      // keep the margins inside the calibrated range
       if (start < cal_frequency0) start = cal_frequency0;
       if (stop  > cal_frequency1) stop  = cal_frequency1;
@@ -2901,14 +3106,14 @@ static void sui_start_cal(int band) {
 static void sui_cancel_cal(void) {
   // Measurements change the live calibration; put back the slot that was loaded before
   if (sui_done_mask && sui_prev_slot != NO_SAVE_SLOT)
-    caldata_recall(sui_prev_slot);
+    sui_load_cal(sui_prev_slot);
   if (sui_prev_points) { set_sweep_points(sui_prev_points); sui_prev_points = 0; }
   sui_goto(SUI_HOME);
 }
 
 static void sui_cal_finish(void) {
   cal_done();
-  sui_pin = -1;                                       // a new calibration replaces the hand-loaded one
+  sui_pin = NO_SAVE_SLOT;                             // a new calibration replaces the hand-loaded one
   sui_slot = sui_default_slot();
   sui_goto(SUI_SAVE);
 }
@@ -2918,7 +3123,6 @@ static void sui_cal_measure(void) {
   if (sui_step == 0) {          // fresh calibration over the current sweep
     cal_status &= CALSTAT_ENHANCED_RESPONSE;
     lastsaveid = NO_SAVE_SLOT;
-    sui_orphan = false;
   }
   cal_collect(sui_cal_steps[sui_step].type);
   sui_done_mask |= 1 << sui_step;
@@ -2957,7 +3161,7 @@ static void sui_activate(int item) {
         sui_band = SUI_BAND_HF;
         if (sui_for_cal)               { sui_cal_for = P_ANT; sui_start_cal(SUI_BAND_HF); }
         else if (sui_purpose != P_ANT) sui_open_measure();
-        else if (sui_find_cal(1800000U, 30000000U) == -1) sui_goto(SUI_WARN);
+        else if (sui_find(SUI_BAND_HF, false, false) == -1) sui_goto(SUI_WARN);
         else                           sui_hf_start(true);
         break;
       }
@@ -2966,15 +3170,17 @@ static void sui_activate(int item) {
       sui_band = item - 1;
       if (sui_for_cal)                 { sui_cal_for = P_ANT; sui_start_cal(sui_band); }
       else if (sui_purpose != P_ANT)   sui_open_measure();
-      else if (sui_find_cal(sui_bands[sui_band].lo, sui_bands[sui_band].hi) == -1) sui_goto(SUI_WARN);
+      else if (sui_find(sui_band, false, false) == -1) sui_goto(SUI_WARN);
       else                             sui_measure_band(&sui_bands[sui_band], true);
       break;
     case SUI_WARN:
       if (item == 0 || (item == 1 && sui_purpose == P_IL)) sui_goto(SUI_BANDS);
-      else if (item == 1) {
-        if (sui_purpose == P_RX)          sui_measure_xy(P_RX, false);
-        else if (sui_band == SUI_BAND_HF) sui_hf_start(false);
-        else                              sui_measure_band(sui_band >= 0 ? &sui_bands[sui_band] : NULL, false);
+      else if (item == 1 || item == 3) {
+        bool cal = sui_wide = item == 3;
+        if (sui_purpose == P_RX || sui_purpose == P_IL) sui_measure_xy(sui_purpose, cal);
+        else if (sui_band == SUI_BAND_HF) sui_hf_start(cal);
+        else                              sui_measure_band(sui_band >= 0 ? &sui_bands[sui_band] : NULL, cal);
+        sui_wide = false;
       }
       else { sui_cal_for = sui_purpose; sui_start_cal(sui_band); }
       break;
@@ -3069,11 +3275,25 @@ static void sui_activate(int item) {
       break;
     case SUI_SLOTS:
       if (item == 0) sui_goto(SUI_BANDS);
+#ifdef __SD_RAW_CAL__
+      else if (item == SUI_SD_ITEM) { sui_sd_page = 0; sui_goto(SUI_SDLIST); }
+#endif
       else { sui_sel_slot = item - 1; sui_goto(SUI_SLOT); }
       break;
-    case SUI_SLOT:
+#ifdef __SD_RAW_CAL__
+    case SUI_SDLIST:
       if (item == 0) sui_goto(SUI_SLOTS);
-      else if (item == 1) { caldata_recall(sui_sel_slot); sui_pin = sui_sel_slot; request_to_redraw(REDRAW_CAL_STATUS); sui_goto(SUI_SLOTS); }
+      else if (item > 6) { sui_sd_page += item == 7 ? -1 : 1; sui_goto(SUI_SDLIST); }
+      else { sui_sel_slot = SDC_ID(sui_sd_nth(sui_sd_page * SUI_SD_PAGE + item - 1)); sui_goto(SUI_SLOT); }
+      break;
+#endif
+    case SUI_SLOT:
+      if (item == 0) sui_goto(sui_sel_slot < SAVEAREA_MAX ? SUI_SLOTS : SUI_SDLIST);
+      else if (item == 1) {
+        sdc_info_t f;
+        if (sui_cal_info(sui_sel_slot, &f) && sui_load_cal(sui_sel_slot)) { sui_pin = sui_sel_slot; sui_pin_info = f; }
+        sui_goto(SUI_SLOTS);
+      }
       else if (item == 2) sui_slot_save_request();
       else if (item == 3) { sui_kp_stage = 3; ui_mode_keypad(KM_SLOT_NAME); }
       else { sui_confirm = CONF_DELETE; sui_goto(SUI_CONFIRM); }
@@ -3083,7 +3303,7 @@ static void sui_activate(int item) {
         if (sui_confirm == CONF_DELETE) sui_delete_slot(sui_sel_slot);
         else                            sui_save_slot(sui_sel_slot);
       }
-      sui_goto(SUI_SLOT);
+      sui_goto(sui_sel_slot >= SAVEAREA_MAX && item == 2 ? SUI_SDLIST : SUI_SLOT);
       break;
     case SUI_CWARN:
       if (item <= 1) { sui_prev_points = 0; sui_goto(SUI_HOME); }
@@ -3159,11 +3379,22 @@ static void sui_activate(int item) {
       if (item == 1) sui_after_cal();
       else if (item == 2) {
         sui_draw_save_controls(2);
+#ifdef __SD_RAW_CAL__
+        if (sui_slot == SUI_TO_SD) {
+          if (sdc_save(sui_sd_k) != SDC_OK) {      // stay here: it can still go to a slot
+            ui_message_box("SD CARD", "Not saved. Try a slot.", 2000);
+            sui_slot = sui_default_slot();
+            sui_draw_screen();
+            break;
+          }
+          request_to_redraw(REDRAW_BACKUP | REDRAW_CAL_STATUS);
+        } else
+#endif
         sui_save_slot(sui_slot);
         sui_after_cal();
       }
       else if (item == 3 || item == 4) {
-        sui_slot = (sui_slot + (item == 4 ? 1 : SAVEAREA_MAX - 1)) % SAVEAREA_MAX;
+        sui_slot = (sui_slot + (item == 4 ? 1 : SUI_SAVE_CHOICES - 1)) % SUI_SAVE_CHOICES;
         sui_draw_slot();
       }
       break;
@@ -3179,10 +3410,15 @@ static int sui_item_count(void) {
     case SUI_BANDS: return SUI_CUSTOM + (sui_for_cal ? 4 : 3);
     case SUI_HF:    return 4 + SUI_HF_BANDS;
     case SUI_SETTINGS: return SUI_SET_ITEMS;
+#ifdef __SD_RAW_CAL__
+    case SUI_SLOTS: return SUI_SD_ITEM + 1;
+    case SUI_SDLIST: return 9;
+#else
     case SUI_SLOTS: return SAVEAREA_MAX + 1;
+#endif
     case SUI_SLOT:  return 5;
     case SUI_CONFIRM: return 3;
-    case SUI_WARN:  return 3;
+    case SUI_WARN:  return sui_warn_id != -1 ? 4 : 3;
     case SUI_CAL:   return sui_can_skip() ? 4 : 3;
     case SUI_RESULT: return 7;
     case SUI_SMITH: return 6;
@@ -3205,6 +3441,9 @@ static bool sui_item_enabled(int item) {
 #endif
   if (sui_screen == SUI_SAVE) return item != 0;
   if (sui_screen == SUI_SLOT) return sui_slot_item_enabled(item);
+#ifdef __SD_RAW_CAL__
+  if (sui_screen == SUI_SDLIST) return sui_sd_item_enabled(item);
+#endif
   return true;
 }
 
@@ -3219,8 +3458,15 @@ static void sui_draw_item(int item, bool pressed) {
       else sui_draw_band(item - 1, pressed);
       break;
     case SUI_SLOTS:
-      if (item == 0) sui_draw_back(pressed, false); else sui_draw_slot_cell(item - 1, pressed);
+      if (item == 0) sui_draw_back(pressed, false);
+#ifdef __SD_RAW_CAL__
+      else if (item == SUI_SD_ITEM) sui_draw_sd_button(pressed);
+#endif
+      else sui_draw_slot_cell(item - 1, pressed);
       break;
+#ifdef __SD_RAW_CAL__
+    case SUI_SDLIST: sui_draw_sd_item(item, pressed); break;
+#endif
     case SUI_HF:
       if (item < 4) sui_draw_hf_buttons(pressed ? item + 1 : 0); else sui_draw_hf_cell(item - 4, pressed);
       break;
@@ -3267,6 +3513,7 @@ static int sui_item_at(int x, int y) {
       }
       return -1;
     case SUI_WARN:
+      if (sui_warn_id != -1 && sui_hit(&sui_warn_wide, x, y)) return 3;
       if (sui_hit(&sui_warn_btn[0], x, y)) return 1;
       if (sui_hit(&sui_warn_btn[1], x, y)) return 2;
       return sui_hit(&sui_warn_box, x, y) ? -1 : 0;
@@ -3311,6 +3558,13 @@ static int sui_item_at(int x, int y) {
     case SUI_SLOTS:
       if (sui_hit(&sui_back_rect, x, y)) return 0;
       for (int i = 0; i < SAVEAREA_MAX; i++) { sui_rect_t r; sui_slot_rect(i, &r); if (sui_hit(&r, x, y)) return i + 1; }
+#ifdef __SD_RAW_CAL__
+      { sui_rect_t r; sui_slot_rect(SAVEAREA_MAX + 1, &r); r.w = LCD_WIDTH - 2 * r.x; if (sui_hit(&r, x, y)) return SUI_SD_ITEM; }
+      return -1;
+    case SUI_SDLIST:
+      if (sui_hit(&sui_back_rect, x, y)) return 0;
+      for (int i = 0; i < 8; i++) { sui_rect_t r; sui_slot_rect(i, &r); if (sui_hit(&r, x, y)) return i + 1; }
+#endif
       return -1;
     case SUI_SLOT:
       if (sui_hit(&sui_back_rect, x, y)) return 0;

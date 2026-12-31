@@ -45,6 +45,10 @@ static uint32_t checksum(const void *start, size_t len) {
   return value;
 }
 
+uint32_t props_checksum(const properties_t *p) {
+  return checksum(p, sizeof *p - sizeof p->checksum);
+}
+
 int config_save(void) {
   // Apply magic word and calculate checksum
   config.magic = CONFIG_MAGIC;
@@ -74,14 +78,22 @@ int caldata_save(uint32_t id) {
 
   // Apply magic word and calculate checksum
   current_props.magic = PROPERTIES_MAGIC;
-  current_props.checksum = checksum(&current_props, sizeof current_props - sizeof current_props.checksum);
+  current_props.checksum = props_checksum(&current_props);
 
+  checksum_ok &= ~(1 << id);      // contents change: check the slot again on next use
   // write to flash
   uint16_t *dst = (uint16_t*)calibration_slot_area(id);
   flash_program_half_word_buffer(dst, (uint16_t*)&current_props, sizeof(properties_t));
 
   lastsaveid = id;
   return 0;
+}
+
+// Erase one slot and forget that it was checked, so it reads as empty at once
+void caldata_delete(uint32_t id) {
+  if (id >= SAVEAREA_MAX) return;
+  flash_erase_pages(calibration_slot_area(id), SAVE_PROP_CONFIG_SIZE);
+  checksum_ok &= ~(1 << id);
 }
 
 const properties_t * get_properties(uint32_t id) {
@@ -92,7 +104,7 @@ const properties_t * get_properties(uint32_t id) {
   // Check crc cache mask (made it only 1 time)
   if (checksum_ok&(1<<id))
     return src;
-  if (src->magic != PROPERTIES_MAGIC || checksum(src, sizeof *src - sizeof src->checksum) != src->checksum)
+  if (src->magic != PROPERTIES_MAGIC || props_checksum(src) != src->checksum)
     return NULL;
   checksum_ok|=1<<id;
   return src;

@@ -925,7 +925,7 @@ static const marker_t def_markers[MARKERS_MAX] = {
 };
 
 // Load propeties default settings
-static void load_default_properties(void) {
+void load_default_properties(void) {
 //Magic add on caldata_save
   current_props.magic             = PROPERTIES_MAGIC;
   current_props._frequency0       =     50000;    // start =  50kHz
@@ -985,7 +985,7 @@ void update_backup_data(void) {
   backup_0 bk = {
     .points     = sweep_points,
     .bw         = config._bandwidth,
-    .id         = lastsaveid,
+    .id         = lastsaveid < SAVEAREA_MAX ? lastsaveid : 15,   // 15: not in a flash slot
     .leveler    = lever_mode,
     .brightness = config._brightness
   };
@@ -3405,7 +3405,7 @@ int main(void)
  * SD Card init (if inserted) allow fix issues
  * Some card after insert work in SDIO mode and can corrupt SPI exchange (need switch it to SPI)
  */
-#ifdef __USE_SD_CARD__
+#if defined(__USE_SD_CARD__) || defined(__SD_RAW_CAL__)
   disk_initialize(0);
 #endif
 

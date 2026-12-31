@@ -15,13 +15,18 @@ ifeq ($(USE_OPT),)
 USE_OPT = -O2 -fno-inline-small-functions -ggdb -fomit-frame-pointer -falign-functions=16 --specs=nano.specs -fstack-usage -std=c11
 #USE_OPT+=-fstack-protector-strong
  else
-USE_OPT = -O2 -fno-inline-small-functions -ggdb -fomit-frame-pointer -falign-functions=16 --specs=nano.specs -fstack-usage -std=c11
+# NanoVNApe for NanoVNA H: built for size, as one unit (USE_LTO below). dsp.c stays at -O2.
+# Each flag here was measured, see SIZE.md
+USE_OPT = -Oz -flto-partition=one -fno-inline-small-functions -fno-jump-tables -fno-move-loop-invariants -fno-tree-loop-im -fno-tree-loop-optimize \
+          -ggdb -fomit-frame-pointer --specs=nano.specs -fstack-usage -std=c11
  endif
 endif
 # additional options, use math optimisations
 USE_OPT+= -ffast-math -fsingle-precision-constant
 # additional size optimisations (also give small speedup)
+ifeq ($(TARGET),F303)
 USE_OPT+= -fno-reorder-blocks
+endif
 # small size optimisations (slowdown code)
 #USE_OPT+= -fno-jump-tables -fno-move-loop-invariants
 
@@ -47,7 +52,11 @@ endif
 
 # Enable this if you want link time optimizations (LTO)
 ifeq ($(USE_LTO),)
+ ifeq ($(TARGET),F303)
   USE_LTO = no
+ else
+  USE_LTO = yes
+ endif
 endif
 
 # If enabled, this option allows to compile the application in THUMB mode.
@@ -71,7 +80,7 @@ endif
 ##############################################################################
 
 ifeq ($(VERSION),)
-  VERSION="$(shell git describe --tags)"
+  VERSION="1.2.52"
 endif
 
 ##############################################################################
@@ -162,7 +171,7 @@ CSRC = $(STARTUPSRC) \
        fonts/Font7x11b.c \
        fonts/Font11x14.c \
        usbcfg.c \
-       main.c common.c si5351.c tlv320aic3204.c dsp.c plot.c ui.c lcd.c data_storage.c hardware.c vna_math.c
+       main.c common.c si5351.c tlv320aic3204.c dsp.c plot.c ui.c lcd.c data_storage.c cal_sd.c hardware.c vna_math.c
 
 # C++ sources that can be compiled in ARM or THUMB mode depending on the global
 # setting.

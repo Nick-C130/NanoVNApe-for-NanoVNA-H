@@ -1,4 +1,11 @@
 # NanoVNApe-for-NanoVNA-H
+> **This fork: test build V0.1.3-sd1.** Deleting a calibration works, a band is green only when that exact
+> range is calibrated, and calibrations save to the microSD card (see [SDCARD.md](firmware/SDCARD.md)).
+> Source is in [firmware](firmware), sizes in [SIZE.md](firmware/SIZE.md). Tested on a simulator, not yet on hardware.
+>
+> Flash [the test build](<V0.1.3-sd1/NanoVNApe for NanoVNA H V0.1.3-sd1.bin>) (SHA-256 `4ab3f6cd1965efd00c252f79fc34cb891299ec9d3fed99f6b9ca2a68e13132e5`).
+> To go back, flash [V0.1.3](<V0.1.3/NanoVNApe for NanoVNA H V0.1.3.bin>).
+
 USE AT YOUR OWN RISK & MAKE SURE YOU INSTALL THE CORRECT VERSION
 
 <img width="376" height="288" alt="image" src="https://github.com/user-attachments/assets/7da37ea7-f184-4d2c-bb14-6cce6bb9fb23" />

@@ -19,6 +19,9 @@
  * Boston, MA 02110-1301, USA.
  */
 
+#ifndef ARM_MATH_CM4
+#pragma GCC optimize("O2")      // the H is built for size: keep the signal processing fast
+#endif
 #include "nanovna.h"
 
 #ifdef USE_VARIABLE_OFFSET
