@@ -55,6 +55,20 @@ export function suggestPlaces(ranges: readonly CalRange[], list: HPlaces): Recor
   }));
 }
 
+/** Why the H refused, from its `err <reason>` reply. */
+export function refusal(reply: string): string {
+  const reason = reply.replace(/^err\s*/, "");
+  switch (reason) {
+    // Only these two happen while writing. Everything else leaves the stored calibrations as they were.
+    case "card": return "Writing to the SD card failed. That place on the card may now be empty.";
+    case "slot": return "Writing to the slot failed. That slot may now be empty.";
+    case "not started": return "The H was used during the transfer, so it was cancelled. Nothing was replaced. Try again without touching the H.";
+    case "sum": case "row": return "The calibration arrived damaged. Nothing was replaced. Try again.";
+    case "place": return "The H doesn't accept this range in that place. Nothing was replaced.";
+    default: return `The H refused the calibration: ${reply || "no answer"}`;
+  }
+}
+
 const view = new DataView(new ArrayBuffer(4));
 const bits = (v: number) => { view.setFloat32(0, v); return view.getUint32(0); };
 const hex = (w: number) => w.toString(16).padStart(8, "0");

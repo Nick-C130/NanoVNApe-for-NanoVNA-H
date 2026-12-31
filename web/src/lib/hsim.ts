@@ -22,6 +22,8 @@ export class HSimLink extends LinkBase {
       .map(([f0, f1], i) => [i, { f0, f1, status: 0x161, words: [] }]));
   /** Like older firmware: no `xcal`. */
   noXcal = false;
+  /** Fail the write itself, which can leave the place empty (for tests). */
+  failWrite = false;
   private incoming: { f0: number; f1: number; rows: Map<number, number[]> } | null = null;
   private line = "";
   private refresh: ReturnType<typeof setInterval> | undefined;
@@ -51,10 +53,11 @@ export class HSimLink extends LinkBase {
       const at = (i: number) => inc.rows.get(i);
       const idx = Array.from({ length: MAX_POINTS }, (_, i) => i);
       const et = idx.filter((i) => at(i + 128)).length;
-      if (!idx.every((i) => at(i)) || (et && et !== MAX_POINTS)) return ["err rows"];
+      if (!idx.every((i) => at(i)) || (et && et !== MAX_POINTS)) return ["err sum"];
       const words = [0, 1, 2].flatMap((t) => idx.flatMap((i) => at(i)!.slice(t * 2, t * 2 + 2))).concat(idx.flatMap((i) => at(i + 128) ?? [0x3f800000, 0]));
       const sum = words.reduce((s, w) => ((((s << 1) | (s >>> 31)) >>> 0) + w) >>> 0, 0);
       if (sum !== parseInt(a[2], 16)) return ["err sum"];
+      if (this.failWrite) { this.cals.delete(Number(a[1])); return [Number(a[1]) < 100 ? "err slot" : "err card"]; }
       this.cals.set(Number(a[1]), { f0: inc.f0, f1: inc.f1, status: 0x161 | (et ? 0x80 : 0), words });
       return ["ok"];
     }

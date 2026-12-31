@@ -14,7 +14,7 @@ import { MIN_HZ, DATA_MODE, type DeviceInfo } from "./protocol";
 import { DeviceStalledError, type LinkBase } from "./links";
 import type { SweepOptions, SweepPoint } from "./litevna";
 import type { CalData } from "./calibration";
-import { encodeCal, parsePlaces, type HPlaces } from "./hcal";
+import { encodeCal, parsePlaces, refusal, type HPlaces } from "./hcal";
 import { decodeFrame, ScreenStream } from "./hscreen";
 
 /** Model identification from the `info` banner. */
@@ -207,7 +207,7 @@ export class NanoVNA {
     return this.exclusive(async () => {
       const ask = async (c: string, timeout?: number) => {
         const reply = (await this.cmd(`xcal ${c}`, timeout)).join(" ");
-        if (reply !== "ok") throw new Error(`The device refused the calibration: ${reply || "no answer"}`);
+        if (reply !== "ok") throw new Error(refusal(reply));
       };
       await ask(`begin ${cal.freqs[0]} ${cal.freqs[cal.freqs.length - 1]} ${power}`);
       for (const [i, row] of rows.entries()) {

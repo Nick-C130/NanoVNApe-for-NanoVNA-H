@@ -118,6 +118,11 @@ describe("many-band calibration on the simulated H", () => {
     expect(link().cals.get(103)!.words).toHaveLength(808);
     expect(link().sent.some((x) => /^save/.test(x))).toBe(false);
     expect(get().running).toBe(false);
+    // A failed write can empty the place, and the message must not claim otherwise.
+    link().failWrite = true;
+    await expect(c.storeOnH(id, [{ rangeId: "band:2m", place: 1 }], now!)).rejects.toThrow(/may now be empty/);
+    const after = await c.readStoredCals();
+    expect(after && after !== "unsupported" && after.places.find((p) => p.id === 1)!.used).toBe(false);
     link().noXcal = true;
     expect(await c.readStoredCals()).toBe("unsupported");
   });

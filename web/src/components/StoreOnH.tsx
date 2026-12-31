@@ -68,7 +68,7 @@ export function StoreOnH({ calSet, onClose }: { calSet: CalSet; onClose: () => v
     } catch (e) {
       const stopped = ctl.signal.aborted;
       await load(stored);
-      setError(stopped ? t("Stopped. Calibrations not marked as stored were not sent.") : e instanceof Error ? e.message : String(e));
+      setError(stopped ? t("Stopped. Calibrations not marked as stored were not saved, and nothing was replaced by them. The H measures uncorrected until you pick a band on it.") : e instanceof Error ? e.message : String(e));
     } finally { setBusy(null); }
   };
 
