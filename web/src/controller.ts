@@ -1,7 +1,8 @@
 // Device control and data flow: connect, sweep, calibrate, markers, memories, files.
 import { LiteVNA, AbortError, sleep, type SweepPoint } from "./lib/litevna";
 import { planErrorText, planHasGaps, SweepPlanError, type SweepPlan, type SweepSegment } from "./lib/sweepPlan";
-import { NanoVNA, ifbwChoices, DeviceStalledError } from "./lib/nanovna";
+import { NanoVNA, ifbwChoices } from "./lib/nanovna";
+import { DeviceStalledError } from "./lib/links";
 import { LibreVNA, LIBREVNA_USB_FILTERS } from "./lib/librevna";
 import { flashLiteVna } from "./lib/flash";
 import { isDfuDevice } from "./lib/dfu";
@@ -21,6 +22,7 @@ import { useStore, get, log, set, TRACE_COLORS, collectSettings, applySettings, 
 import { checkError, findCal, MultiCalSession, type CalRange, type MultiStandard } from "./lib/multiCal";
 import { HSimLink } from "./lib/hsim";
 import { tr } from "./i18n";
+import { placeName, type HPlaces } from "./lib/hcal";
 import { familyForModel, readProfiles, writeProfiles, readActiveProfile, writeActiveProfile, readActiveCalSet, readCalSets, writeActiveCalSet, writeCalSets, readCalDraft, writeCalDraft, type CalSet } from "./profiles";
 
 let vna: LiteVNA | NanoVNA | LibreVNA | null = null;
@@ -1354,6 +1356,61 @@ export function deleteSavedCal(setId: string, rangeId: string): boolean {
   if (!writeCalSets(readCalSets().map((c) => (c.id === setId ? { ...c, items: left } : c)))) return false;
   if (get().calSetId === setId) applyCalSet();
   return true;
+}
+
+/** Stop our sweeps, run `fn`, then carry on as before. Null when the device went away or something else is running. */
+async function withIdleH<T>(fn: (device: NanoVNA) => Promise<T>): Promise<T | null> {
+  const device = vna;
+  if (!(device instanceof NanoVNA) || (get().running && !get().continuous)) return null;
+  const wasRunning = get().continuous;
+  if (wasRunning) stop();
+  while (vna === device && get().running) await sleep(20);
+  if (vna !== device) return null;
+  set({ running: true, progress: 0 });
+  try { return await fn(device); }
+  catch (e) { handleStall(e); throw e; }
+  finally {
+    if (vna === device) {
+      set({ running: false });
+      if (wasRunning) void startContinuous();
+    }
+  }
+}
+
+/** What the H has stored: "unsupported" for firmware without the command. */
+export async function readStoredCals(): Promise<HPlaces | "unsupported" | null> {
+  return withIdleH(async (device) => (await device.storedCals()) ?? "unsupported");
+}
+
+/**
+ * Store calibrations of one set on the H. `seen` is the list the user chose from: if a chosen place has changed
+ * since, nothing is written. Returns the new list.
+ */
+export async function storeOnH(setId: string, choice: { rangeId: string; place: number }[], seen: HPlaces, o: {
+  signal?: AbortSignal; onStored?: (rangeId: string) => void; onProgress?: (rangeId: string, p: number) => void;
+} = {}): Promise<HPlaces | null> {
+  const calSet = readCalSets().find((c) => c.id === setId);
+  if (!calSet || !choice.length) return null;
+  if (new Set(choice.map((c) => c.place)).size !== choice.length) throw new Error(tr("Two calibrations go to the same place."));
+  const items = choice.map((c) => ({ ...c, item: calSet.items.find((i) => i.range.id === c.rangeId)! }));
+  const at = (list: HPlaces, id: number) => JSON.stringify(list.places.find((p) => p.id === id) ?? null);
+  return withIdleH(async (device) => {
+    let list = await device.storedCals();
+    if (!list || choice.some((c) => at(list!, c.place) !== at(seen, c.place) || at(seen, c.place) === "null")) {
+      throw new Error(tr("The H's stored calibrations have changed. Nothing was sent. Check the list again."));
+    }
+    for (const { rangeId, place, item } of items) {
+      await device.sendCal(item.cal, place, calSet.power, { signal: o.signal, onProgress: (p) => o.onProgress?.(rangeId, p) });
+      list = await device.storedCals();
+      const now = list?.places.find((p) => p.id === place);
+      if (!now?.used || now.start !== item.range.start || now.stop !== item.range.stop || now.thru !== !!item.cal.thru) {
+        throw new Error(tr("The H did not store \"{0}\" correctly.", item.cal.name));
+      }
+      o.onStored?.(rangeId);
+      log(tr("Stored on the H: {0} in {1}", item.cal.name, placeName(place)));
+    }
+    return list;
+  });
 }
 
 export async function activateCalSet(id: string | null) {

@@ -16,6 +16,13 @@ export class HSimLink extends LinkBase {
   dropLines = 0;
   /** Lock up after this many more scans: no replies, and writes never finish (for tests). */
   stallAfterScans = Infinity;
+  /** Stored calibrations: place id → range, status and error terms (as sent). All five slots are in use, as on a used H. */
+  cals = new Map<number, { f0: number; f1: number; status: number; words: number[] }>(
+    [[1800000, 30000000], [6950000, 7350000], [13942000, 14408000], [2000000, 202000000], [143334000, 148666000]]
+      .map(([f0, f1], i) => [i, { f0, f1, status: 0x161, words: [] }]));
+  /** Like older firmware: no `xcal`. */
+  noXcal = false;
+  private incoming: { f0: number; f1: number; rows: Map<number, number[]> } | null = null;
   private line = "";
   private refresh: ReturnType<typeof setInterval> | undefined;
   private sweepX = 0;
@@ -29,6 +36,32 @@ export class HSimLink extends LinkBase {
     const s11 = C.add(e00, C.div(C.mul(T, G), C.sub([1, 0], C.mul(e11, G))));
     const s21 = C.mul(C.polar(0.7, ph * 1.4), S);
     return { s11: [s11[0] + n(), s11[1] + n()], s21: [s21[0] + n(), s21[1] + n()] };
+  }
+
+  private xcal(a: string[]): string[] {
+    if (a[0] === "list") {
+      const line = (id: number) => { const c = this.cals.get(id); return c ? `${id} ${c.f0} ${c.f1} ${MAX_POINTS} ${c.status}` : `${id} 0 0 0 0`; };
+      return ["sd 0", ...Array.from({ length: 5 }, (_, i) => line(i)), ...Array.from({ length: 32 }, (_, i) => line(100 + i))];
+    }
+    if (a[0] === "begin") { this.incoming = { f0: Number(a[1]), f1: Number(a[2]), rows: new Map() }; return ["ok"]; }
+    const inc = this.incoming;
+    if (!inc) return ["err not started"];
+    if (a[0] === "end") {
+      this.incoming = null;
+      const at = (i: number) => inc.rows.get(i);
+      const idx = Array.from({ length: MAX_POINTS }, (_, i) => i);
+      const et = idx.filter((i) => at(i + 128)).length;
+      if (!idx.every((i) => at(i)) || (et && et !== MAX_POINTS)) return ["err rows"];
+      const words = [0, 1, 2].flatMap((t) => idx.flatMap((i) => at(i)!.slice(t * 2, t * 2 + 2))).concat(idx.flatMap((i) => at(i + 128) ?? [0x3f800000, 0]));
+      const sum = words.reduce((s, w) => ((((s << 1) | (s >>> 31)) >>> 0) + w) >>> 0, 0);
+      if (sum !== parseInt(a[2], 16)) return ["err sum"];
+      this.cals.set(Number(a[1]), { f0: inc.f0, f1: inc.f1, status: 0x161 | (et ? 0x80 : 0), words });
+      return ["ok"];
+    }
+    const words = (a[1] ?? "").match(/.{8}/g)?.map((h) => parseInt(h, 16)) ?? [];
+    if (words.length !== (Number(a[0]) < 128 ? 6 : 2)) return ["err row"];
+    inc.rows.set(Number(a[0]), words);
+    return ["ok"];
   }
 
   private run(cmd: string): string[] {
@@ -54,6 +87,7 @@ export class HSimLink extends LinkBase {
             .filter(Boolean).join(" ") + " ";
         }) : [];
       }
+      case "xcal": return this.noXcal ? ["xcal?"] : this.xcal(a);
       default: return [`${name}?`];
     }
   }

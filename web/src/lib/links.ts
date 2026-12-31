@@ -1,5 +1,10 @@
 // Byte transports: Web Serial (recommended), WebUSB (raw CDC bulk) and a base with a read queue.
 
+/** The device answers nothing any more, not even an empty line. Only switching it off and on helps. */
+export class DeviceStalledError extends Error {
+  constructor() { super("The device stopped answering."); this.name = "DeviceStalledError"; }
+}
+
 export type TraceFn = (dir: "tx" | "rx", bytes: Uint8Array) => void;
 
 export abstract class LinkBase {

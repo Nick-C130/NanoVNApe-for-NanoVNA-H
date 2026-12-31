@@ -11,8 +11,10 @@
 // second identical command, which is why continuous sweeps need the newer `scan` path.
 import type { Complex } from "./complex";
 import { MIN_HZ, DATA_MODE, type DeviceInfo } from "./protocol";
-import type { LinkBase } from "./links";
+import { DeviceStalledError, type LinkBase } from "./links";
 import type { SweepOptions, SweepPoint } from "./litevna";
+import type { CalData } from "./calibration";
+import { encodeCal, parsePlaces, type HPlaces } from "./hcal";
 import { decodeFrame, ScreenStream } from "./hscreen";
 
 /** Model identification from the `info` banner. */
@@ -57,10 +59,6 @@ export function ifbwChoices(maxBandwidth: number): { hz: number; index: number }
   return group.divisors.map((d) => ({ hz: Math.floor(group.max / d), index: d - 1 }));
 }
 
-/** The device answers nothing any more, not even an empty line. Only switching it off and on helps. */
-export class DeviceStalledError extends Error {
-  constructor() { super("The device stopped answering."); this.name = "DeviceStalledError"; }
-}
 const WRITE_TIMEOUT_MS = 3000;
 
 export class NanoVNA {
@@ -196,6 +194,31 @@ export class NanoVNA {
   async readBandwidth(): Promise<number> {
     await this.exclusive(() => this.queryBandwidth());
     return this.ifbw;
+  }
+
+  /** Calibrations stored on the device, or null when its firmware can't tell. */
+  storedCals(): Promise<HPlaces | null> {
+    return this.exclusive(async () => parsePlaces(await this.cmd("xcal list", 10000)));
+  }
+
+  /** Send one calibration and have the device store it in place `id`, replacing what is there. */
+  sendCal(cal: CalData, id: number, power: number, o: { signal?: AbortSignal; onProgress?: (p: number) => void } = {}): Promise<void> {
+    const { rows, sum } = encodeCal(cal);
+    return this.exclusive(async () => {
+      const ask = async (c: string, timeout?: number) => {
+        const reply = (await this.cmd(`xcal ${c}`, timeout)).join(" ");
+        if (reply !== "ok") throw new Error(`The device refused the calibration: ${reply || "no answer"}`);
+      };
+      await ask(`begin ${cal.freqs[0]} ${cal.freqs[cal.freqs.length - 1]} ${power}`);
+      for (const [i, row] of rows.entries()) {
+        // Nothing is stored before "end", so stopping here leaves every place as it was.
+        o.signal?.throwIfAborted();
+        await ask(row);
+        o.onProgress?.((i + 1) / rows.length);
+      }
+      o.signal?.throwIfAborted();
+      await ask(`end ${id} ${sum}`, 15000);
+    });
   }
 
   /** Screen size, or null for a build whose screen layout is not known. */

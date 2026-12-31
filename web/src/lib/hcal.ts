@@ -1,0 +1,79 @@
+// Calibrations stored on the NanoVNA-H itself (NanoVNApe firmware): what each place holds, and the text rows that
+// carry one over. The H stores error terms, not raw readings, as 32-bit floats:
+//   ED = directivity, ES = source match, ER = reflection tracking, ET = 1 / transmission tracking.
+import { computeErrorTerms, type CalData } from "./calibration";
+import { ALL_HF, CABLE, H_BANDS, H_POINTS, type CalRange } from "./multiCal";
+
+export const FLASH_SLOTS = 5;
+const SD = 100;
+const SD_HF = SD + H_BANDS.length;
+const SD_CABLE = SD_HF + 1;
+const SD_CUSTOM = SD_CABLE + 1;
+const SD_END = SD + 32;
+const STATUS_APPLY = 1 << 8, STATUS_ET = 1 << 7;
+
+export interface HPlace { id: number; start: number; stop: number; points: number; thru: boolean; used: boolean }
+export interface HPlaces { sd: "ok" | "none" | "layout" | "error"; places: HPlace[] }
+
+/** Read the reply to `xcal list`. Null when the firmware does not know the command. */
+export function parsePlaces(lines: string[]): HPlaces | null {
+  const sd = /^sd (\d)$/.exec(lines[0] ?? "");
+  if (!sd) return null;
+  const places = lines.slice(1).map((l) => {
+    const v = l.split(/\s+/).map(Number);
+    if (v.length !== 5 || !v.every(Number.isInteger)) throw new Error(`Unexpected reply: "${l}"`);
+    const [id, start, stop, points, status] = v;
+    return { id, start, stop, points, thru: !!(status & STATUS_ET), used: !!(status & STATUS_APPLY) };
+  });
+  if (places.filter((p) => p.id < SD).length !== FLASH_SLOTS) throw new Error("The list of calibrations is incomplete.");
+  return { sd: (["ok", "none", "layout"] as const)[Number(sd[1])] ?? "error", places };
+}
+
+export const placeName = (id: number) =>
+  id < SD ? `Slot ${id}` : id < SD_HF ? `SD ${H_BANDS[id - SD].name}` : id === SD_HF ? "SD All HF" : id === SD_CABLE ? "SD Cable" : `SD custom ${id - SD_CUSTOM + 1}`;
+
+/** What a place holds, named like the app's own ranges where it matches one. */
+export function placeContent(p: HPlace): string {
+  return p.used ? `${p.start / 1e6}–${p.stop / 1e6} MHz${p.thru ? ", THRU" : ""}` : "";
+}
+
+/** Places on the H where it will find this range again: its own on the card (or the custom ones), then the slots. */
+export function placesFor(range: CalRange, list: HPlaces): HPlace[] {
+  const band = H_BANDS.findIndex((b) => `band:${b.name}` === range.id);
+  const own = band >= 0 ? SD + band : range.id === ALL_HF.id ? SD_HF : range.id === CABLE.id ? SD_CABLE : null;
+  const card = list.places.filter((p) => (own != null ? p.id === own : p.id >= SD_CUSTOM && p.id < SD_END));
+  return [...card, ...list.places.filter((p) => p.id < SD)];
+}
+
+/** A place for each range that replaces nothing, or null where there is none left. */
+export function suggestPlaces(ranges: readonly CalRange[], list: HPlaces): Record<string, number | null> {
+  const taken = new Set<number>();
+  return Object.fromEntries(ranges.map((r) => {
+    const free = placesFor(r, list).find((p) => !p.used && !taken.has(p.id));
+    if (free) taken.add(free.id);
+    return [r.id, free?.id ?? null];
+  }));
+}
+
+const view = new DataView(new ArrayBuffer(4));
+const bits = (v: number) => { view.setFloat32(0, v); return view.getUint32(0); };
+const hex = (w: number) => w.toString(16).padStart(8, "0");
+
+/** The rows to send, without the command name, and the checksum the H must arrive at. */
+export function encodeCal(cal: CalData): { rows: string[]; sum: string } {
+  // The H applies its own enhanced-response setting to these same terms.
+  const t = computeErrorTerms({ ...cal, enhancedResponse: false });
+  if (!t.e00 || !t.e11 || !t.T || cal.freqs.length !== H_POINTS || t.iso || t.port2 || t.twelveTerm) throw new Error("The H can't store this kind of calibration.");
+  const et = t.tr?.map(([re, im]) => { const d = re * re + im * im; return [re / d, -im / d]; });
+  const words = [t.e00, t.e11, t.T, et ?? t.e00.map(() => [1, 0])].map((a) => a.map((c) => {
+    if (!c.every((v) => Number.isFinite(Math.fround(v)))) throw new Error("The calibration contains invalid values. Measure this range again.");
+    return c.map(bits);
+  }));
+  let sum = 0;
+  // Rotate by 31 and add, as the firmware does for everything it stores.
+  for (const w of words.flat(2)) sum = ((((sum << 1) | (sum >>> 31)) >>> 0) + w) >>> 0;
+  const row = (i: number, terms: number[][][]) => terms.flatMap((a) => a[i]).map(hex).join("");
+  const rows = cal.freqs.map((_, i) => `${i} ${row(i, words.slice(0, 3))}`);
+  if (et) rows.push(...cal.freqs.map((_, i) => `${i + 128} ${row(i, [words[3]])}`));
+  return { rows, sum: hex(sum) };
+}

@@ -1,6 +1,6 @@
 // Many-band calibration: every ticked range is swept for one standard before the next standard is fitted.
 // The NanoVNA-H holds one calibration at a time, so the raw readings are collected here, per range.
-import { DeviceStalledError } from "./nanovna";
+import { DeviceStalledError } from "./links";
 import type { Complex } from "./complex";
 import type { CalData, CalKit } from "./calibration";
 import type { SweepPoint } from "./litevna";
