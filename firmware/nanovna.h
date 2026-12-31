@@ -93,7 +93,7 @@
 #else
 // NanoVNApe for NanoVNA H: no room for both, so NanoVNApe replaces the stock menus and
 // trace display, and these stock features go to make space (about 96 KB of code fits)
-#define NANOVNAPE_VERSION "0.1.3-sd3"
+#define NANOVNAPE_VERSION "0.1.3-sd4"
 #define __NO_EXPERT__
 #undef __VNA_MEASURE_MODULE__   // the MEASURE menu (NanoVNApe has its own measurements)
 #undef __USE_SMOOTH__
@@ -1439,6 +1439,7 @@ void ui_enter_simple(void);
 void ui_simple_sweep_done(void);
 void ui_simple_expert_cal(void);
 void sui_config_saved(void);
+void ui_simple_xcal(int argc, char *argv[]);
 #endif
 void ui_process(void);
 

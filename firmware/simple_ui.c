@@ -410,11 +410,15 @@ typedef struct { uint32_t f0, f1; uint16_t points, status; } sdc_info_t;
 #define SUI_SD_HF     SUI_BAND_COUNT           // places on the card: the bands, All HF, Cable, custom ranges
 #define SUI_SD_CABLE  (SUI_BAND_COUNT + 1)
 #define SUI_SD_CUST   (SUI_BAND_COUNT + 2)
+#define XCAL_SD       100                      // the USB command's id of the card's first place
 static uint16_t   sui_pin = NO_SAVE_SLOT;      // loaded by hand (RAM only: lost at power-off)
 static sdc_info_t sui_pin_info;
 static bool sui_fresh;           // the wizard's calibration is in use for the measurement right after it
 static bool sui_wide;            // "Use wider" was tapped: covering is enough
 static void sui_edges(int band, freq_t *lo, freq_t *hi);
+#ifdef __SD_RAW_CAL__
+static uint8_t xcal_state;       // a computer is sending a calibration: 1 started, 2 has THRU rows
+#endif
 
 // The sweep a band, All HF, Cable or custom range runs, and is calibrated over
 static void sui_sweep_range(int band, freq_t *lo, freq_t *hi) {
@@ -497,6 +501,9 @@ void ui_simple_expert_cal(void) { sui_pin = NO_SAVE_SLOT; }
 // Make a saved calibration the one in use. On a card error correction is off, and the user is told
 static bool sui_load_cal(uint16_t id) {
   bool ok = false;
+#ifdef __SD_RAW_CAL__
+  xcal_state = 0;                          // replaces what a computer was sending
+#endif
 #ifdef __SD_RAW_CAL__
   if (IS_SDC_ID(id)) ok = sdc_load(id & 0xFF) == SDC_OK;
   else
@@ -3640,6 +3647,109 @@ void ui_enter_simple(void) {
   if (sui_start_expert) return;
   ui_mode_simple();
 }
+
+#ifdef __SD_RAW_CAL__
+//------------------------------------------------------------------------------
+// USB command "xcal": a computer reads what is stored, and stores a calibration it made. See XCAL.md
+//------------------------------------------------------------------------------
+int shell_printf(const char *fmt, ...);
+
+// 8 hex digits -> one word; false when they are not all hex digits
+static bool xcal_hex(const char *s, uint32_t *o) {
+  uint32_t v = 0;
+  for (int i = 0; i < 8; i++) {
+    uint32_t c = s[i];
+    if (c - '0' < 10) c -= '0';
+    else if ((c |= 0x20) - 'a' < 6) c -= 'a' - 10;
+    else return false;
+    v = v << 4 | c;
+  }
+  *o = v;
+  return true;
+}
+
+// Not inlined: "begin" draws a screen, which needs the stack
+static __attribute__((noinline)) void xcal_list(void) {
+  sui_sd_scan();
+  shell_printf("sd %d\r\n", sui_sd_state);
+  for (int i = 0; i < SAVEAREA_MAX + (sui_sd_state == SDC_OK ? SDC_COUNT : 0); i++) {
+    int k = i - SAVEAREA_MAX;
+    sdc_info_t f;
+    if (!sui_cal_info(k < 0 ? i : SDC_ID(k), &f)) memset(&f, 0, sizeof f);
+    shell_printf("%d %u %u %d %d\r\n", k < 0 ? i : XCAL_SD + k, f.f0, f.f1, f.points, f.status);
+  }
+}
+
+static const char *xcal_begin(uint32_t f0, uint32_t f1, uint32_t power) {
+  if (f0 < FREQUENCY_MIN || f1 > FREQUENCY_MAX || f0 >= f1) return "range";
+  // What is in use goes: there is no memory for two. The home screen, so nothing measures with half of it
+  ui_mode = UI_SIMPLE;
+  set_area_size(0, 0);
+  sui_goto(SUI_HOME);
+  cal_status = 0;
+  lastsaveid = NO_SAVE_SLOT;
+  request_to_redraw(REDRAW_CAL_STATUS);
+  cal_frequency0 = f0; cal_frequency1 = f1;
+  cal_sweep_points = SWEEP_POINTS_MAX;
+  cal_power = power > SI5351_CLK_DRIVE_STRENGTH_8MA ? SI5351_CLK_DRIVE_STRENGTH_AUTO : power;
+  memset(cal_data, 0, sizeof cal_data);                     // a row that never comes fails the checksum
+  for (int i = 0; i < SWEEP_POINTS_MAX; i++) cal_data[ETERM_ET][i][0] = 1.0f;
+  xcal_state = 1;
+  return NULL;
+}
+
+static __attribute__((noinline)) const char *xcal_row(uint32_t i, const char *s) {
+  int t = ETERM_ED, n = 3;                                  // ED, ES and ER of one point, or its ET
+  if (i >= 128) { i -= 128; t = ETERM_ET; n = 1; }
+  if (i >= SWEEP_POINTS_MAX || strlen(s) != (size_t)n * 16) return "row";
+  for (; n--; t++)
+    for (int j = 0; j < 2; j++, s += 8) {
+      uint32_t v;
+      if (!xcal_hex(s, &v) || (v << 1) >= 0xFF000000) return "row";       // not hex, or not a finite number
+      memcpy(&cal_data[t][i][j], &v, 4);
+      if (t == ETERM_ET) xcal_state = 2;
+    }
+  return NULL;
+}
+
+static __attribute__((noinline)) const char *xcal_end(uint32_t id, const char *s) {
+  const char *e = NULL;
+  uint32_t k = id - XCAL_SD, want, sum = 0;
+  if (id >= SAVEAREA_MAX && (k >= SDC_COUNT || !sui_sd_ok(k, cal_frequency0, cal_frequency1))) return "place";
+  const uint32_t *p = (const uint32_t *)(const void *)cal_data;
+  for (int i = 0; i < ETERM_EX * SWEEP_POINTS_MAX * 2; i++) sum = __ROR(sum, 31) + p[i];
+  if (strlen(s) != 8 || !xcal_hex(s, &want) || sum != want) return "sum";
+  // The sweep is stored too: the calibration's own
+  set_sweep_points(SWEEP_POINTS_MAX);
+  set_sweep_frequency(ST_START, cal_frequency0);
+  set_sweep_frequency(ST_STOP, cal_frequency1);
+  set_power(cal_power);
+  cal_status = CALSTAT_LOAD | CALSTAT_ES | CALSTAT_ER | CALSTAT_APPLY | (xcal_state == 2 ? CALSTAT_ET : 0);
+  if (id < SAVEAREA_MAX) {
+    sui_save_slot(id);
+    if (!get_properties(id)) e = "slot";                    // read back: the write failed
+  } else {
+    sui_sd_scan();                                          // the card may have been swapped
+    if (sui_sd_state != SDC_OK || sdc_save(k) != SDC_OK) e = "card";
+  }
+  if (e) { cal_status = 0; lastsaveid = NO_SAVE_SLOT; }
+  sui_pin = NO_SAVE_SLOT;                                   // this one is in use now
+  request_to_redraw(REDRAW_BACKUP | REDRAW_CAL_STATUS);
+  return e;
+}
+
+void ui_simple_xcal(int argc, char *argv[]) {
+  const char *e = "usage";
+  char c = argc ? argv[0][0] : 0;
+  if (c == 'l') { xcal_list(); return; }
+  if (c == 'b') { if (argc == 4) e = xcal_begin(my_atoui(argv[1]), my_atoui(argv[2]), my_atoui(argv[3])); }
+  else if (xcal_state == 0 || cal_status) e = "not started";              // or the H calibrated or recalled since
+  else if (c == 'e') { if (argc == 3) { e = xcal_end(my_atoui(argv[1]), argv[2]); xcal_state = 0; } }
+  else if (argc == 2 && c >= '0' && c <= '9') e = xcal_row(my_atoui(argv[0]), argv[1]);
+  if (e) shell_printf("err %s\r\n", e);
+  else shell_printf("ok\r\n");
+}
+#endif
 
 static UI_FUNCTION_CALLBACK(menu_simple_cb) {
   (void)data;
