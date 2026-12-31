@@ -136,9 +136,14 @@ describe("full two-port calibration",()=>{
  it("keeps the on-grid path from being slower than interpolating",()=>{
   const {input,truth}=fixture(4096),terms=solveTwelveTerm(input);
   const measured=truth.map(p=>simulateTwelveTermMeasure(p,terms));
-  const time=(fn:()=>unknown)=>{const t0=performance.now();for(let i=0;i<3;i++)fn();return (performance.now()-t0)/3;};
-  applyTwelveTerm(measured,terms);applyTwelveTermInterpolated(measured,terms);
-  const fast=time(()=>applyTwelveTerm(measured,terms)), slow=time(()=>applyTwelveTermInterpolated(measured,terms));
+  // Timing whichever path runs first also times the JIT compiling the maths both share. Alternate the
+  // two and compare the fastest pass of each, so both are measured on compiled code.
+  let fast=Infinity, slow=Infinity;
+  const time=(fn:()=>unknown)=>{const t0=performance.now();fn();return performance.now()-t0;};
+  for(let i=0;i<30;i++){
+    fast=Math.min(fast,time(()=>applyTwelveTerm(measured,terms)));
+    slow=Math.min(slow,time(()=>applyTwelveTermInterpolated(measured,terms)));
+  }
   console.log(`applyTwelveTerm on-grid ${fast.toFixed(2)} ms vs interpolated ${slow.toFixed(2)} ms (4096 points)`);
   expect(fast).toBeLessThan(slow*1.5);
  });
