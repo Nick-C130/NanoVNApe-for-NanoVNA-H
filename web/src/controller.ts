@@ -17,9 +17,11 @@ import { FORMAT_BY_ID, traceValues } from "./lib/formats";
 import { nearestIndex, search, portExtensionMeasure } from "./lib/analysis";
 import { parseTouchstone, writeCsv, writeTouchstone } from "./lib/touchstone";
 import { si } from "./lib/units";
-import { get, log, set, TRACE_COLORS, collectSettings, applySettings, activateFamily, setChartLayout, currentSweepPlan, maxPointsPerPass, normalPointLimit, segmentPlan, defaultSegment, type MemorySlot } from "./store";
+import { useStore, get, log, set, TRACE_COLORS, collectSettings, applySettings, activateFamily, setChartLayout, currentSweepPlan, maxPointsPerPass, normalPointLimit, segmentPlan, defaultSegment, type MemorySlot, type MultiCalRun } from "./store";
+import { checkError, findCal, MultiCalSession, type CalRange, type MultiStandard } from "./lib/multiCal";
+import { HSimLink } from "./lib/hsim";
 import { tr } from "./i18n";
-import { familyForModel, readProfiles, writeProfiles, readActiveProfile, writeActiveProfile } from "./profiles";
+import { familyForModel, readProfiles, writeProfiles, readActiveProfile, writeActiveProfile, readActiveCalSet, readCalSets, writeActiveCalSet, writeCalSets, type CalSet } from "./profiles";
 
 let vna: LiteVNA | NanoVNA | LibreVNA | null = null;
 const vnaUsbFilters = [...USB_FILTERS, ...LIBREVNA_USB_FILTERS];
@@ -51,6 +53,7 @@ function connectionLost(l: LinkBase) {
   link = null;
   vna = null;
   abort?.abort();
+  multiAbort?.abort();
   clearConnectionState();
   if (get().firmwareOpen && !get().flashing && get().firmwareOk === null) {
     set({ firmwareDeviceGone: true, firmwareMessage: tr("The device disconnected. Close this window and reconnect it.") });
@@ -95,7 +98,7 @@ export const hasWebSerial = () => typeof navigator !== "undefined" && "serial" i
 export const hasWebUsb = () => typeof navigator !== "undefined" && "usb" in navigator;
 /** True on mobile browsers (Android/iOS), where WebUSB is the reliable hardware path. */
 const isMobile = () => typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-export const isSimulator = () => link instanceof MockLink || link instanceof TwoPortDemoLink;
+export const isSimulator = () => link instanceof MockLink || link instanceof TwoPortDemoLink || link instanceof HSimLink;
 export const isNanoVNA = () => vna instanceof NanoVNA;
 export const isLibreVNA = () => vna instanceof LibreVNA;
 export const libreVnaInfo = () => vna instanceof LibreVNA ? vna.info : null;
@@ -125,6 +128,9 @@ async function detectDriver(l: LinkBase): Promise<"nanovna" | "litevna"> {
   l.flush();
   return "litevna";
 }
+
+let multiSession: MultiCalSession | null = null;
+let multiAbort: AbortController | null = null;
 
 /* ------------------------------------------------------------------ connection */
 
@@ -217,6 +223,11 @@ async function attach(l: LinkBase, supplied?: LibreVNA, seq = connectSeq) {
     }
     await applyDeviceSettings(driver);
     if (link !== l || seq !== connectSeq) return;
+    if (family === "nanovna") {
+      const id = readActiveCalSet();
+      set({ calSetId: id && readCalSets().some((c) => c.id === id) ? id : null, calSetWide: null });
+      applyCalSet();
+    } else set({ calSetId: null, calSetWide: null });
     try {
       const serial = await driver.readSerial();
       if (link === l) set({ serial });
@@ -386,7 +397,7 @@ export async function connect() {
   else log(tr("Web Serial and WebUSB aren't available in this browser. The simulator still works."), "error");
 }
 
-export async function connectSimulator(mode: "forward" | "two-port" = "forward") {
+export async function connectSimulator(mode: "forward" | "two-port" | "nanovna-h" = "forward") {
   if (!beginConnect()) return;
   try {
     await disconnect();
@@ -398,7 +409,7 @@ export async function connectSimulator(mode: "forward" | "two-port" = "forward")
       await attach(demo, driver, seq);
       return;
     }
-    const m = new MockLink();
+    const m = mode === "nanovna-h" ? new HSimLink() : new MockLink();
     m.dut = get().simDut;
     m.file = get().simFile;
     await attach(m, undefined, seq);
@@ -413,6 +424,7 @@ export async function disconnect() {
   link = null;
   vna = null;
   abort?.abort();
+  multiAbort?.abort();
   clearConnectionState();
   set({ firmwareOpen: false, firmwareLibre: false, firmwareMismatch: false, firmwareOk: null, firmwareDeviceGone: false, firmwareMessage: "", flashing: false });
   if (!active) return;
@@ -441,6 +453,7 @@ export function disconnectNow() {
   link = null;
   vna = null;
   abort?.abort();
+  multiAbort?.abort();
   clearConnectionState();
   set({ firmwareOpen: false, firmwareLibre: false, firmwareMismatch: false, firmwareOk: null, firmwareDeviceGone: false, firmwareMessage: "", flashing: false });
   if (!l || isSimulator()) return;
@@ -489,7 +502,7 @@ export async function flashFirmware(file: File) {
 
 export function setSimDut(d: MockLink["dut"]) {
   set({ simDut: d });
-  if (link instanceof MockLink || link instanceof TwoPortDemoLink) link.dut = d;
+  if (link instanceof MockLink || link instanceof TwoPortDemoLink || link instanceof HSimLink) link.dut = d;
   restartIfRunning();
 }
 
@@ -512,7 +525,7 @@ export async function setSimFile(file: MockLink["file"]) {
     }
   }
   set(patch);
-  if (link instanceof MockLink || link instanceof TwoPortDemoLink) { link.file = file; link.dut = dut; }
+  if (link instanceof MockLink || link instanceof TwoPortDemoLink || link instanceof HSimLink) { link.file = file; link.dut = dut; }
   if (wasRunning && !get().continuous) void startContinuous();
   else restartIfRunning();
 }
@@ -966,7 +979,7 @@ export async function measureStandard(std: Standard, port: 1 | 2 = 1) {
   stop();
   while (vna === device && get().running) await sleep(20);
   if (vna !== device) return;
-  if (link instanceof MockLink) link.dut = std;
+  if (link instanceof MockLink || link instanceof HSimLink) link.dut = std;
   const demo = link instanceof TwoPortDemoLink ? link : null;
   if (demo) demo.standard = { name: std, port };
   set({ running: true, progress: 0 });
@@ -1001,7 +1014,7 @@ export async function measureStandard(std: Standard, port: 1 | 2 = 1) {
     if (vna === device && device instanceof LibreVNA) await device.stop().catch(() => undefined);
     if (vna === device) {
       set({ running: false });
-      if (link instanceof MockLink) link.dut = get().simDut;
+      if (link instanceof MockLink || link instanceof HSimLink) link.dut = get().simDut;
       if (wasDeviceCal) void setDeviceCal(true);
     }
   }
@@ -1114,6 +1127,165 @@ export async function finishCalibration(name = `Cal ${new Date().toLocaleString(
   log(tr("Calibration applied: {0}{1}.", Object.keys(m).map((k) => tr(k.toUpperCase())).join(", "), cal.enhancedResponse ? ` + ${tr("enhanced response")}` : ""));
 }
 
+/* ------------------------------------------------------------------ many-band calibration */
+
+const patchMulti = (f: (m: MultiCalRun) => Partial<MultiCalRun>) =>
+  set((s) => (s.multiCal ? { multiCal: { ...s.multiCal, ...f(s.multiCal) } } : {}));
+
+export function startMultiCal(ranges: readonly CalRange[], withThru: boolean) {
+  if (get().multiCal?.busy) return;
+  multiSession = new MultiCalSession(ranges);
+  set({ multiCal: { ranges, withThru, status: {}, errors: {}, check: null, busy: null } });
+}
+export function cancelMultiCal() {
+  multiAbort?.abort();
+  multiSession = null;
+  set({ multiCal: null });
+}
+export const stopMultiCal = () => multiAbort?.abort();
+
+/** Run `fn` with the H to ourselves: sweeping stopped, 100 Hz bandwidth or narrower, then everything restored. */
+async function withRawH(std: MultiStandard, fn: (device: NanoVNA, signal: AbortSignal) => Promise<void>) {
+  const device = vna;
+  if (!(device instanceof NanoVNA)) { log(tr("Connect a NanoVNA-H first."), "error"); return; }
+  const wasRunning = get().continuous;
+  const session = multiSession;
+  const ctl = new AbortController();
+  multiAbort = ctl;
+  stop();
+  while (vna === device && get().running) await sleep(20);
+  if (vna !== device || multiSession !== session) return;
+  const bw = get().nanoIfbw;
+  set({ running: true, progress: 0 });
+  if (link instanceof HSimLink) link.dut = std;
+  try {
+    // The H's own wizard also calibrates at 100 Hz unless a narrower bandwidth is set.
+    if (bw > 100) await device.setBandwidth(100);
+    await fn(device, ctl.signal);
+  } catch (e) {
+    if (!ctl.signal.aborted) log(tr("Calibration sweep failed: {0}", errMsg(e)), "error");
+  } finally {
+    if (multiAbort === ctl) multiAbort = null;
+    patchMulti(() => ({ busy: null }));
+    if (vna === device) {
+      if (bw > 100) await device.setBandwidth(bw).catch((e) => log(errMsg(e), "error"));
+      if (link instanceof HSimLink) link.dut = get().simDut;
+      set({ running: false });
+    }
+  }
+  if (wasRunning && vna === device) void startContinuous();
+}
+
+/** Measure one standard over every range, or only over the ranges that failed. */
+export async function measureMulti(std: MultiStandard, only?: readonly string[]) {
+  const session = multiSession;
+  if (!session || get().multiCal?.busy || (get().running && !get().continuous)) return;
+  const total = only?.length ?? session.ranges.length;
+  const first = session.ranges.find((r) => !only || only.includes(r.id));
+  patchMulti((m) => ({
+    busy: { std, checking: false, current: first?.name ?? "", done: 0, total }, check: null,
+    status: { ...m.status, [std]: Object.fromEntries(Object.entries(m.status[std] ?? {}).filter(([id]) => only && !only.includes(id))) },
+  }));
+  await withRawH(std, async (device, signal) => {
+    await session.measure(std, (r) => {
+      patchMulti((m) => (m.busy ? { busy: { ...m.busy, current: r.name } } : {}));
+      return device.scanRaw(r.start, r.stop, r.points, std === "thru");
+    }, {
+      only, signal,
+      onRange: (res, done) => {
+        if (multiSession !== session) return;
+        set({ progress: done / total });
+        patchMulti((m) => ({
+          busy: m.busy && { ...m.busy, done },
+          status: { ...m.status, [std]: { ...m.status[std], [res.range.id]: res.ok ? "ok" : "failed" } },
+          errors: res.ok ? m.errors : { ...m.errors, [res.range.id]: res.error },
+        }));
+        if (!res.ok) log(`${res.range.name} ${tr(std.toUpperCase())}: ${res.error}`, "error");
+      },
+    });
+  });
+}
+
+/** Refit a standard and compare the corrected reading with what that standard should read. */
+export async function checkMulti(std: "open" | "short" | "load") {
+  const session = multiSession;
+  if (!session || get().multiCal?.busy || (get().running && !get().continuous)) return;
+  const built = session.build("", get().kit);
+  if (!built.length) return;
+  patchMulti(() => ({ busy: { std, checking: true, current: built[0].range.name, done: 0, total: built.length }, check: null }));
+  await withRawH(std, async (device, signal) => {
+    const worst: Record<string, number> = {};
+    for (const [i, { range, cal }] of built.entries()) {
+      signal.throwIfAborted();
+      patchMulti((m) => (m.busy ? { busy: { ...m.busy, current: range.name, done: i } } : {}));
+      const raw = await device.scanRaw(range.start, range.stop, range.points, false);
+      worst[range.id] = checkError(std, applyCalibration(raw, computeErrorTerms(cal)));
+      set({ progress: (i + 1) / built.length });
+    }
+    if (multiSession === session) patchMulti(() => ({ check: { std, worst } }));
+  });
+}
+
+export const multiCalReady = () => multiSession?.complete().length ?? 0;
+
+/** Save every complete range as one set and use it. */
+export async function saveMultiCal(name: string): Promise<boolean> {
+  const session = multiSession;
+  if (!session || get().multiCal?.busy) return false;
+  const created = new Date().toISOString();
+  const title = name.trim() || new Date().toLocaleString();
+  const items = session.build(title, get().kit, created);
+  if (!items.length) return false;
+  const calSet: CalSet = { id: crypto.randomUUID(), name: title, created, power: get().power, items };
+  if (!writeCalSets([...readCalSets(), calSet])) { log(tr("Couldn't save the calibration in this browser (storage full)."), "error"); return false; }
+  log(tr("Calibration saved as \"{0}\".", title));
+  multiSession = null;
+  set({ multiCal: null });
+  await activateCalSet(calSet.id);
+  return true;
+}
+
+export async function activateCalSet(id: string | null) {
+  if (id) await requireRawDeviceData();
+  writeActiveCalSet(id);
+  set({ calSetId: id, calSetWide: null });
+  if (id) applyCalSet(); else setCalibration(null);
+}
+
+export function deleteCalSet(id: string): boolean {
+  if (!writeCalSets(readCalSets().filter((c) => c.id !== id))) return false;
+  if (get().calSetId === id) void activateCalSet(null);
+  return true;
+}
+
+/** Pick the active set's calibration for the current sweep: exact range first, then the narrowest wider one. */
+function applyCalSet() {
+  const s = get();
+  if (!s.calSetId || s.activeFamily !== "nanovna") return;
+  const calSet = readCalSets().find((c) => c.id === s.calSetId);
+  if (!calSet) return;
+  let start = s.start, stop = s.stop;
+  if (s.segmentedSweep && s.segments.length) {
+    start = Math.min(...s.segments.map((x) => x.start));
+    stop = Math.max(...s.segments.map((x) => x.stop));
+  } else if (s.sweepMode === "cw") start = stop = s.cwFreq;
+  const hit = findCal(calSet.items, start, stop);
+  if (!hit) {
+    setCalibration(null, true);
+    set({ calSetWide: null });
+    log(tr("\"{0}\" has no calibration for this range. Readings are raw.", calSet.name), "error");
+    return;
+  }
+  const { cal } = hit.cal;
+  setCalibration({ ...cal, kit: s.kit, enhancedResponse: s.enhancedResponse && !!cal.thru }, true);
+  set({ calSetWide: hit.exact ? null : hit.cal.range.name });
+}
+
+useStore.subscribe((s, p) => {
+  if (s.calSetId && s.status === "connected" && (s.start !== p.start || s.stop !== p.stop || s.sweepMode !== p.sweepMode
+    || s.cwFreq !== p.cwFreq || s.segmentedSweep !== p.segmentedSweep || s.segments !== p.segments)) applyCalSet();
+});
+
 const LEGACY_ACTIVE_CAL = "webvna.activecal";
 const CAL_PREFIX = "webvna.cal.";
 const currentFamily = () => get().activeFamily ?? get().lastFamily;
@@ -1147,7 +1319,9 @@ function migrateLegacyCalibration(family: NonNullable<ReturnType<typeof currentF
   } catch { /* malformed legacy calibration or unavailable storage */ }
 }
 
-export function setCalibration(cal: CalData | null) {
+export function setCalibration(cal: CalData | null, fromSet = false) {
+  // Choosing a calibration by hand stops the many-band set from replacing it on the next range change.
+  if (!fromSet && get().calSetId) { writeActiveCalSet(null); set({ calSetId: null, calSetWide: null }); }
   set({ cal, terms: cal ? computeErrorTerms(cal) : null, calEnabled: true });
   const family = currentFamily();
   if (family && !writeActiveProfile(family, cal)) log(tr("Couldn't save the calibration in this browser (storage full)."), "error");
@@ -1173,7 +1347,7 @@ export function resetCalibration() { setCalibration(null); clearCalWork(); log(t
 export function refreshCalTerms() {
   const s = get();
   if (!s.cal) return;
-  setCalibration({ ...s.cal, kit: s.kit, enhancedResponse: s.enhancedResponse && !!s.cal.thru && !!s.cal.open });
+  setCalibration({ ...s.cal, kit: s.kit, enhancedResponse: s.enhancedResponse && !!s.cal.thru && !!s.cal.open }, !!s.calSetId);
 }
 
 export function stimulusFromCal() {

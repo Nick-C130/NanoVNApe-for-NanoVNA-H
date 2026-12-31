@@ -1,3 +1,8 @@
+> **Modified copy.** This is [hugen79/WebVNA](https://github.com/hugen79/WebVNA) v1.3.0 (commit `87a149c`, MIT) with
+> additions for the NanoVNA-H, written by Claude: many-band calibration, automatic calibration selection per band, the
+> band ranges NanoVNApe uses, and a NanoVNA-H simulator. The new texts are in English only.
+> Run it with `npm ci && npm run dev`, then open http://localhost:5173 in Chrome, Edge or Firefox.
+
 # WebVNA
 
 **A vector network analyzer that runs in your browser — for the LiteVNA and the NanoVNA-H/H4, over Web Serial and WebUSB. No install, no drivers.**

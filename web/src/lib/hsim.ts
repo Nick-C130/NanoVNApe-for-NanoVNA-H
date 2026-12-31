@@ -1,0 +1,70 @@
+// NanoVNA-H simulator: the text protocol of NanoVNApe / NanoVNA-D 1.2.52, with an uncorrected frequency
+// response that changes across the range, so a calibration for the wrong band gives visibly wrong readings.
+import { C, type Complex } from "./complex";
+import { LinkBase } from "./links";
+import { dutS, type Dut, type SimFile } from "./mock";
+
+const MAX_POINTS = 101;
+
+export class HSimLink extends LinkBase {
+  kind = "Simulator";
+  dut: Dut = "antenna";
+  file: SimFile | null = null;
+  /** Commands received, oldest first (for tests). */
+  sent: string[] = [];
+  /** Return fewer lines for the next `dropLines` scans (for tests). */
+  dropLines = 0;
+  private line = "";
+  private bw = 3; // divisor - 1 at 4000 Hz: 1000 Hz
+
+  private raw(f: number): { s11: Complex; s21: Complex } {
+    const { s11: G, s21: S } = dutS(this.dut, f, this.file);
+    const ph = -2 * Math.PI * f * 1.2e-9;
+    const e00 = C.polar(0.06, ph * 0.3 + 1), e11 = C.polar(0.08, ph * 0.5), T = C.polar(0.85, ph);
+    const n = () => (Math.random() - 0.5) * 2e-5;
+    const s11 = C.add(e00, C.div(C.mul(T, G), C.sub([1, 0], C.mul(e11, G))));
+    const s21 = C.mul(C.polar(0.7, ph * 1.4), S);
+    return { s11: [s11[0] + n(), s11[1] + n()], s21: [s21[0] + n(), s21[1] + n()] };
+  }
+
+  private run(cmd: string): string[] {
+    const [name, ...a] = cmd.split(/\s+/);
+    switch (name) {
+      case "": case "pause": case "resume": case "power": case "time": return [];
+      case "info": return ["Board: NanoVNA-H", "Version: 1.2.52 [p:101, IF:12k, ADC:192k, Lcd:320x240]", "NanoVNApe V0.1.3 (simulated)"];
+      case "version": return ["1.2.52"];
+      case "vbat": return ["4012 mV"];
+      case "bandwidth":
+        if (a.length === 1) this.bw = Number(a[0]);
+        return [`bandwidth ${this.bw} (${Math.floor(4000 / (this.bw + 1))}Hz)`];
+      case "scan": {
+        const start = Number(a[0]), stop = Number(a[1]), points = Number(a[2] ?? MAX_POINTS), mask = Number(a[3] ?? 0);
+        if (!start || !stop || start > stop) return ["frequency range is invalid"];
+        if (!points || points > MAX_POINTS) return [`sweep points exceeds range ${MAX_POINTS}`];
+        const n = points - (this.dropLines > 0 ? (this.dropLines--, 1) : 0);
+        return mask & 7 ? Array.from({ length: n }, (_, i) => {
+          const f = start + Math.floor((i * (stop - start) + Math.floor((points - 1) / 2)) / (points - 1));
+          // No device calibration is stored, so corrected and uncorrected replies are the same here.
+          const { s11, s21 } = this.raw(f);
+          return [mask & 1 ? String(f) : "", mask & 2 ? s11.map((v) => v.toFixed(9)).join(" ") : "", mask & 4 ? s21.map((v) => v.toFixed(9)).join(" ") : ""]
+            .filter(Boolean).join(" ") + " ";
+        }) : [];
+      }
+      default: return [`${name}?`];
+    }
+  }
+
+  protected async write(bytes: Uint8Array): Promise<void> {
+    if (this.closed) throw new Error("Simulator closed.");
+    for (const b of bytes) {
+      if (b !== 13) { if (b >= 32) this.line += String.fromCharCode(b); continue; }
+      const cmd = this.line.trim();
+      this.line = "";
+      this.sent.push(cmd);
+      const reply = cmd + "\r\n" + this.run(cmd).map((l) => l + "\r\n").join("") + "ch> ";
+      setTimeout(() => this.push(new TextEncoder().encode(reply)), cmd.startsWith("scan") ? 20 : 1);
+    }
+  }
+
+  async close(): Promise<void> { this.markClosed(); }
+}

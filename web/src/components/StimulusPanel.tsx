@@ -6,6 +6,7 @@ import { fmtHz } from "../lib/units";
 import { SweepPlanError, planErrorText } from "../lib/sweepPlan";
 import { maxPointsPerPass, normalPointLimit, segmentPlan, defaultSegment } from "../store";
 import { useT } from "../i18n";
+import { PRESET_RANGES } from "../lib/multiCal";
 
 const BANDS: [string, number, number, boolean?][] = [
   ["160 m", 1.8e6, 2.0e6], ["80 m", 3.5e6, 4.0e6], ["60 m", 5.3e6, 5.4e6], ["40 m", 7.0e6, 7.3e6], ["30 m", 10.1e6, 10.15e6],
@@ -132,7 +133,12 @@ export function StimulusPanel() {
           </Section>
           <Section title="Band presets">
             <div className="grid3">
-              {BANDS.filter(([, a]) => a < maxHz).map(([name, a, b, exact]) => {
+              {s.activeFamily === "nanovna" ? PRESET_RANGES.map((r) => (
+                // The H's own sweep edges, so its calibrations match exactly.
+                <button key={r.id} className={"small" + (s.start === r.start && s.stop === r.stop ? " on" : "")}
+                  onClick={() => apply({ start: r.start, stop: r.stop, points: r.points, sweepMode: "linear" })}
+                  title={`${fmtHz(r.start)} – ${fmtHz(r.stop)}`}>{r.name}</button>
+              )) : BANDS.filter(([, a]) => a < maxHz).map(([name, a, b, exact]) => {
                 // Rated end (what "Full range" reaches) versus the entry limit.
                 const limit = exact ? sweepMaxHz : maxHz;
                 const m = exact ? 0 : (b - a) * 0.1;

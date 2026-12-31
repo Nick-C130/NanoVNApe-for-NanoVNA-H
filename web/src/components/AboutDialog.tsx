@@ -12,6 +12,7 @@ export function AboutDialog() {
       <div className="card firmware-card">
         <h3>⚡ WebVNA</h3>
         <p className="hint">v{__APP_VERSION__}</p>
+        <p className="hint">{t("Modified build for the NanoVNA-H with many-band calibration. Not the official WebVNA site.")}</p>
         <p className="hint">{t("© 2026 zeenko. All rights reserved.")}</p>
         <div className="row" style={{ gap: 14, marginTop: 10 }}>
           <a href={`./help/index.html?lang=${lang}`} target="_blank" rel="noopener noreferrer" style={{ fontWeight: 600 }}>{t("User manual")}</a>

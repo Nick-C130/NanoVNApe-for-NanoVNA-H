@@ -1,0 +1,111 @@
+import { describe, expect, it, vi } from "vitest";
+import { H_BANDS, bandRange, customRange, PRESET_RANGES } from "./lib/multiCal";
+import { dutS } from "./lib/mock";
+import type { HSimLink } from "./lib/hsim";
+
+const mem = new Map<string, string>();
+Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+  getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => { mem.set(k, String(v)); },
+  removeItem: (k: string) => { mem.delete(k); }, key: (i: number) => [...mem.keys()][i] ?? null, clear: () => mem.clear(),
+  get length() { return mem.size; },
+} });
+const band = (n: string) => bandRange(H_BANDS.find((b) => b.name === n)!);
+const HF = PRESET_RANGES.find((r) => r.id === "hf")!;
+
+async function fresh() {
+  vi.resetModules();
+  mem.clear();
+  const store = await import("./store");
+  const c = await import("./controller");
+  const { HSimLink } = await import("./lib/hsim");
+  let link: HSimLink | null = null;
+  const send = HSimLink.prototype.send;
+  // eslint-disable-next-line typescript/no-this-alias
+  vi.spyOn(HSimLink.prototype, "send").mockImplementation(function (this: HSimLink, b: Uint8Array) { link = this; return send.call(this, b); });
+  await c.connectSimulator("nanovna-h");
+  return { ...store, c, link: () => link! };
+}
+/** Worst S11 error of the displayed (corrected) antenna sweep against the simulated truth. */
+const worst = (data: { f: number; s11: [number, number] }[]) =>
+  Math.max(...data.map((p) => { const g = dutS("antenna", p.f).s11; return Math.hypot(p.s11[0] - g[0], p.s11[1] - g[1]); }));
+
+describe("many-band calibration on the simulated H", () => {
+  it("measures each standard over all ranges, saves the set and picks the right calibration", async () => {
+    const { c, get, set, link } = await fresh();
+    expect(get().info).toMatchObject({ model: "NanoVNA-H", maxPoints: 101 });
+    const ranges = [band("40m"), band("2m"), HF, customRange(100e6, 110e6)];
+    c.startMultiCal(ranges, true);
+    link().sent.length = 0;
+    for (const std of ["open", "short", "load", "thru"] as const) await c.measureMulti(std);
+    const scans = link().sent.filter((x) => x.startsWith("scan"));
+    expect(scans).toHaveLength(16);
+    expect(scans[0]).toBe("scan 6950000 7350000 101 0b111011");
+    expect(scans[12]).toBe("scan 6950000 7350000 101 0b111111");
+    expect(link().sent.filter((x) => x.startsWith("bandwidth"))).toEqual(Array(4).fill(["bandwidth 39", "bandwidth 3"]).flat());
+    await c.checkMulti("load");
+    expect(Object.values(get().multiCal!.check!.worst).every((v) => v < 0.001)).toBe(true);
+    expect(await c.saveMultiCal("Bench")).toBe(true);
+
+    // Exact range: its own calibration, not interpolated.
+    set({ start: ranges[0].start, stop: ranges[0].stop, points: 101 });
+    expect(get().cal!.name).toBe("Bench · 40m");
+    await c.sweepOnce();
+    expect(get().calInterp).toBe(false);
+    expect(worst(get().data)).toBeLessThan(0.001);
+    // 20 m has none of its own: the wider All HF is used and flagged.
+    set({ start: band("20m").start, stop: band("20m").stop });
+    expect(get().calSetWide).toBe("All HF");
+    // Nothing covers 70 cm: raw, not a wrong calibration.
+    set({ start: band("70cm").start, stop: band("70cm").stop });
+    expect(get().cal).toBeNull();
+    set({ start: ranges[1].start, stop: ranges[1].stop });
+    expect(get().cal!.name).toBe("Bench · 2m");
+    // Reconnecting keeps the set in use.
+    await c.disconnect();
+    await c.connectSimulator("nanovna-h");
+    expect(get().calSetId).not.toBeNull();
+    expect(get().cal!.name).toBe("Bench · 2m");
+    // Choosing a calibration by hand releases the set.
+    c.resetCalibration();
+    expect(get().calSetId).toBeNull();
+  });
+
+  it("retries a short reply and never stores it", async () => {
+    const { c, get, link } = await fresh();
+    c.startMultiCal([band("40m"), band("20m")], false);
+    link().dropLines = 1;
+    await c.measureMulti("open");
+    expect(get().multiCal!.status.open).toEqual({ "band:40m": "ok", "band:20m": "ok" });
+    link().dropLines = 3;
+    await c.measureMulti("short");
+    expect(get().multiCal!.status.short).toEqual({ "band:40m": "failed", "band:20m": "ok" });
+    await c.measureMulti("load");
+    expect(c.multiCalReady()).toBe(1);
+    await c.measureMulti("short", ["band:40m"]);
+    expect(c.multiCalReady()).toBe(2);
+  });
+
+  it("flags a check made with the wrong connector", async () => {
+    const { c, get, link } = await fresh();
+    c.startMultiCal([band("40m")], false);
+    for (const std of ["open", "short", "load"] as const) await c.measureMulti(std);
+    const p = c.checkMulti("open");
+    await vi.waitFor(() => expect(link().dut).toBe("open"));
+    link().dut = "load";
+    await p;
+    expect(get().multiCal!.check!.worst["band:40m"]).toBeGreaterThan(0.5);
+  });
+
+  it("keeps finished ranges when paused", async () => {
+    const { c, get } = await fresh();
+    c.startMultiCal(PRESET_RANGES, false);
+    const p = c.measureMulti("open");
+    await vi.waitFor(() => expect(get().multiCal!.busy!.done).toBeGreaterThan(1));
+    c.stopMultiCal();
+    await p;
+    const done = Object.keys(get().multiCal!.status.open!).length;
+    expect(done).toBeGreaterThan(1);
+    expect(done).toBeLessThan(17);
+    expect(get().running).toBe(false);
+  });
+});

@@ -165,3 +165,12 @@ export function findCal<T extends { range: { start: number; stop: number } }>(
 /** Seconds per standard at 100 Hz IF bandwidth: 41 blocks of 0.25 ms plus 0.1 ms settling per point and channel. */
 export const estimateSeconds = (ranges: readonly CalRange[], std: MultiStandard) =>
   ranges.reduce((n, r) => n + r.points, 0) * 0.01035 * (std === "thru" ? 2 : 1);
+
+/** Largest distance from the ideal standard that still counts as a good check (about -26 dB). */
+export const CHECK_LIMIT = 0.05;
+
+/** Worst error of a corrected re-measurement of a standard against its ideal reflection. */
+export function checkError(std: "open" | "short" | "load", corrected: SweepPoint[]): number {
+  const ideal = std === "open" ? 1 : std === "short" ? -1 : 0;
+  return corrected.reduce((m, p) => Math.max(m, Math.hypot(p.s11[0] - ideal, p.s11[1])), 0);
+}

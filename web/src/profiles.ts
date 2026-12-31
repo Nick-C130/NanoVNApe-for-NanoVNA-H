@@ -1,3 +1,4 @@
+import type { CalRange } from "./lib/multiCal";
 import { parseCal, serializeCal, type CalData } from "./lib/calibration";
 
 export type DeviceFamily = "litevna" | "nanovna" | "librevna";
@@ -44,4 +45,46 @@ export function writeActiveProfile(family: DeviceFamily, cal: CalData | null): b
     else localStorage.removeItem(activeProfileStorageKey(family));
     return true;
   } catch { return false; }
+}
+
+/** Calibrations made together in one many-band pass, newest last. */
+export interface CalSet {
+  id: string;
+  name: string;
+  created: string;
+  /** Device settings the readings were taken with. */
+  power: number;
+  items: { range: CalRange; cal: CalData }[];
+}
+const calSetsKey = "webvna.calsets.v1.nanovna";
+const activeCalSetKey = "webvna.activecalset.v1.nanovna";
+
+export function readCalSets(): CalSet[] {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(calSetsKey) ?? "[]");
+    if (!Array.isArray(parsed)) return [];
+    // One damaged set must not hide the others.
+    return parsed.flatMap((o) => {
+      try {
+        const items = (o.items as { range: CalRange; cal: string }[]).map((i) => {
+          if (![i.range.start, i.range.stop, i.range.points].every(Number.isFinite)) throw new Error("bad range");
+          return { range: i.range, cal: parseCal(i.cal) };
+        });
+        return items.length && typeof o.id === "string"
+          ? [{ id: o.id, name: String(o.name), created: String(o.created), power: Number(o.power), items }] : [];
+      } catch { return []; }
+    });
+  } catch { return []; }
+}
+
+export function writeCalSets(sets: CalSet[]): boolean {
+  try {
+    localStorage.setItem(calSetsKey, JSON.stringify(sets.map((s) => ({ ...s, items: s.items.map((i) => ({ range: i.range, cal: serializeCal(i.cal) })) }))));
+    return true;
+  } catch { return false; }
+}
+
+export const readActiveCalSet = (): string | null => { try { return localStorage.getItem(activeCalSetKey); } catch { return null; } };
+export function writeActiveCalSet(id: string | null) {
+  try { if (id) localStorage.setItem(activeCalSetKey, id); else localStorage.removeItem(activeCalSetKey); } catch { /* storage unavailable */ }
 }

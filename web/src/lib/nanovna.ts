@@ -272,6 +272,23 @@ export class NanoVNA {
     return out;
   }
 
+  /**
+   * One uncorrected sweep for calibration: no device calibration, electrical delay or S21 offset.
+   * Reflection standards only need S11, which halves the time.
+   */
+  scanRaw(startHz: number, stopHz: number, points: number, withS21: boolean): Promise<SweepPoint[]> {
+    return this.exclusive(async () => {
+      if (this.method !== "scan_mask") throw new Error("This firmware cannot return uncorrected readings.");
+      const mask = 0b111000 | 0b011 | (withS21 ? 0b100 : 0);
+      const lines = await this.cmd(`scan ${startHz} ${stopHz} ${points} 0b${mask.toString(2)}`, 60000);
+      return lines.map((l) => {
+        const v = l.split(/\s+/).map(Number);
+        if (v.length !== (withS21 ? 5 : 3)) throw new Error(`Unexpected scan reply: "${l}"`);
+        return { f: v[0], s11: [v[1], v[2]], s21: withS21 ? [v[3], v[4]] : [0, 0] };
+      });
+    });
+  }
+
   sweepSegments(segments: { start: number; stop: number; points: number }[], o: SweepOptions = {}, _maxPerSegment = 1024): Promise<SweepPoint[]> {
     return this.exclusive(async () => {
       const t0 = performance.now();

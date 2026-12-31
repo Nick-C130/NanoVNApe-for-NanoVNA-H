@@ -13,6 +13,7 @@ export function Toolbar({ onMenu, menuOpen, onCalibrate }: { onMenu: () => void;
   const running = useStore((s) => s.running);
   const continuous = useStore((s) => s.continuous);
   const cal = useStore((s) => s.cal);
+  const calSetWide = useStore((s) => s.calSetWide);
   const calInterp = useStore((s) => s.calInterp);
   const calEnabled = useStore((s) => s.calEnabled);
   const deviceCal = useStore((s) => s.deviceCal);
@@ -49,6 +50,8 @@ export function Toolbar({ onMenu, menuOpen, onCalibrate }: { onMenu: () => void;
   else if (cal && calEnabled) {
     if (!calCovers(cal, start, stopHz)) {
       calBadge = badge("warn", t("Cal (out of range)"), t("The sweep extends outside the calibrated range; edge terms are extrapolated."));
+    } else if (calSetWide) {
+      calBadge = badge("warn", t("Wider cal: {0}", calSetWide), t("This range has no calibration of its own. A wider one is interpolated, which is less accurate."));
     } else if (calInterp) {
       calBadge = badge("info", t("Interpolated cal"), t("The sweep points differ from the calibration, so the error terms are interpolated."));
     } else {
@@ -70,9 +73,10 @@ export function Toolbar({ onMenu, menuOpen, onCalibrate }: { onMenu: () => void;
           >{t("Connect")}</button>
           {offerUsb && <button disabled={status === "connecting"} onClick={() => connectUsb()}>{t("Try WebUSB")}</button>}
           <select aria-label={t("Simulator")} value="" disabled={status === "connecting"} onChange={(e) => {
-            if (e.target.value) void connectSimulator(e.target.value === "two-port" ? "two-port" : "forward");
+            if (e.target.value) void connectSimulator(e.target.value as "forward" | "two-port" | "nanovna-h");
           }}>
             <option value="">{t("Simulator")}</option>
+            <option value="nanovna-h">NanoVNA-H</option>
             <option value="forward">LiteVNA</option>
             <option value="two-port">LibreVNA</option>
           </select>

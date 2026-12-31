@@ -8,6 +8,7 @@ import { calCovers, calSummary, IDEAL_KIT, parseLibreVnaCalkit, type CalKit, typ
 import { Check, Num, Section, Field, SIInput } from "./inputs";
 import { SPEED_OF_LIGHT, si } from "../lib/units";
 import { useT } from "../i18n";
+import { MultiCalPanel } from "./MultiCalPanel";
 
 const STD_LABEL: Record<Standard, string> = { open: "OPEN", short: "SHORT", load: "LOAD", isolation: "ISOLATION", thru: "THRU" };
 const STD_HINT: Record<Standard, string> = {
@@ -69,7 +70,8 @@ export function CalibrationPanel() {
 
   return (
     <div>
-      <Section title="Calibrate">
+      {family === "nanovna" && <MultiCalPanel />}
+      <Section title={family === "nanovna" ? "Calibrate the current range" : "Calibrate"}>
         <p className="hint">{full ? t("Measure OPEN, SHORT and LOAD on each port. Measure THRU as well for a full two-port calibration.") : t("Connect each standard and press its button. The calibration uses the current sweep settings ({0} points). OPEN, SHORT and LOAD give a full one-port (S11) calibration; add THRU (and ISOLATION) for S21.", s.points)}</p>
         {work.freqs && !workMatches && <p className="hint err-text">{t("The sweep settings changed since the first standard was measured; measuring again starts a new set.")}</p>}
         {full ? <>
