@@ -1,5 +1,6 @@
 // Many-band calibration: every ticked range is swept for one standard before the next standard is fitted.
 // The NanoVNA-H holds one calibration at a time, so the raw readings are collected here, per range.
+import { DeviceStalledError } from "./nanovna";
 import type { Complex } from "./complex";
 import type { CalData, CalKit } from "./calibration";
 import type { SweepPoint } from "./litevna";
@@ -113,6 +114,8 @@ export class MultiCalSession {
           if (!error) { this.store(range, std, d); stored = true; }
         } catch (e) {
           o.signal?.throwIfAborted();
+          // Nothing else will work until the device is restarted: leave the rest unmeasured, not failed.
+          if (e instanceof DeviceStalledError) throw e;
           error = e instanceof Error ? e.message : String(e);
         }
       }
@@ -129,6 +132,28 @@ export class MultiCalSession {
     m[std] = d.map((p) => (std === "thru" ? p.s21 : p.s11));
     if (std === "thru") m.thru11 = d.map((p) => p.s11);
     this.data.set(range.id, m);
+  }
+
+  has(id: string, std: MultiStandard): boolean { return !!this.data.get(id)?.[std]; }
+
+  /** Everything measured so far, as text that `restore` reads back. */
+  serialize(withThru: boolean): string {
+    return JSON.stringify({ v: 1, withThru, ranges: this.ranges, data: [...this.data] });
+  }
+  /** Null when the text is damaged. */
+  static restore(text: string): { session: MultiCalSession; withThru: boolean } | null {
+    try {
+      const o = JSON.parse(text) as { v: number; withThru: boolean; ranges: CalRange[]; data: [string, RangeMeasurements][] };
+      if (o.v !== 1 || !o.ranges.every((r) => typeof r.id === "string" && typeof r.name === "string" && [r.start, r.stop, r.points].every(Number.isFinite))) return null;
+      const session = new MultiCalSession(o.ranges);
+      for (const [id, m] of o.data) {
+        const n = o.ranges.find((r) => r.id === id)?.points;
+        const { freqs, ...readings } = m;
+        const whole = Object.values(readings).every((d) => d.length === n && d.every((c) => c.length === 2 && finite(c)));
+        if (n && freqs?.length === n && freqs.every(Number.isFinite) && whole) session.data.set(id, m);
+      }
+      return { session, withThru: !!o.withThru };
+    } catch { return null; }
   }
 
   /** Ranges with OPEN, SHORT and LOAD all measured. */

@@ -108,4 +108,54 @@ describe("many-band calibration on the simulated H", () => {
     expect(done).toBeLessThan(17);
     expect(get().running).toBe(false);
   });
+
+  it("stops at once when the H locks up, keeps the readings and finishes after a restart", async () => {
+    vi.useFakeTimers();
+    try {
+      const started = fresh();
+      await vi.advanceTimersByTimeAsync(5000);
+      const { c, get, link } = await started;
+      const ids = ["40m", "20m", "10m"].map(band);
+      c.startMultiCal(ids, false);
+      const run = async (p: Promise<unknown>, ms = 20000) => { await vi.advanceTimersByTimeAsync(ms); await p; };
+      await run(c.measureMulti("open"));
+      await run(c.measureMulti("short"));
+      link().stallAfterScans = 1;
+      const t0 = Date.now();
+      let ended = 0;
+      const p = c.measureMulti("load").then(() => { ended = Date.now() - t0; });
+      await run(p, 40000);
+      expect(ended).toBeLessThan(30000);
+      expect(get()).toMatchObject({ stalled: true, status: "disconnected", running: false });
+      expect(get().multiCal).toMatchObject({ busy: null, status: { load: { "band:40m": "ok" } } });
+      expect(c.multiCalReady()).toBe(1);
+
+      // The same readings come back after a page reload.
+      vi.resetModules();
+      const store = await import("./store");
+      const again = await import("./controller");
+      again.restoreMultiCal();
+      expect(store.get().multiCal!.status).toMatchObject({ open: { "band:10m": "ok" }, load: { "band:40m": "ok" } });
+      await run(again.connectSimulator("nanovna-h"), 5000);
+      expect(store.get().stalled).toBe(false);
+      await run(again.measureMulti("load", ["band:20m", "band:10m"]));
+      expect(again.multiCalReady()).toBe(3);
+      await run(again.saveMultiCal("After restart"));
+      expect(mem.has("webvna.caldraft.v1.nanovna")).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("leaves continuous sweeping when the H locks up", async () => {
+    vi.useFakeTimers();
+    try {
+      const started = fresh();
+      await vi.advanceTimersByTimeAsync(5000);
+      const { c, get, link } = await started;
+      link().stallAfterScans = 4;
+      const p = c.startContinuous();
+      await vi.advanceTimersByTimeAsync(40000);
+      await p;
+      expect(get()).toMatchObject({ stalled: true, status: "disconnected", running: false });
+    } finally { vi.useRealTimers(); }
+  });
 });

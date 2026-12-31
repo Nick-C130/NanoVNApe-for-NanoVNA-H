@@ -84,6 +84,13 @@ export function writeCalSets(sets: CalSet[]): boolean {
   } catch { return false; }
 }
 
+/** A many-band calibration in progress, kept so that reloading the page does not lose the readings. */
+const calDraftKey = "webvna.caldraft.v1.nanovna";
+export const readCalDraft = (): string | null => { try { return localStorage.getItem(calDraftKey); } catch { return null; } };
+export function writeCalDraft(text: string | null): boolean {
+  try { if (text) localStorage.setItem(calDraftKey, text); else localStorage.removeItem(calDraftKey); return true; } catch { return false; }
+}
+
 export const readActiveCalSet = (): string | null => { try { return localStorage.getItem(activeCalSetKey); } catch { return null; } };
 export function writeActiveCalSet(id: string | null) {
   try { if (id) localStorage.setItem(activeCalSetKey, id); else localStorage.removeItem(activeCalSetKey); } catch { /* storage unavailable */ }

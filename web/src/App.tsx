@@ -19,7 +19,7 @@ import { DfuUpdater } from "./components/DfuUpdater";
 import { AboutDialog } from "./components/AboutDialog";
 import { ECalPanel } from "./components/ECalPanel";
 import { useT, tr, LANGS } from "./i18n";
-import { disconnectNow, hasWebSerial, hasWebUsb, reconnectKnown, restoreActiveCal, updateMarkers } from "./controller";
+import { disconnectNow, hasWebSerial, hasWebUsb, reconnectKnown, restoreActiveCal, restoreMultiCal, updateMarkers } from "./controller";
 
 const TABS = [
   ["stimulus", "Stimulus", StimulusPanel],
@@ -41,6 +41,7 @@ export default function App() {
   const charts = useStore((s) => s.charts);
   const maximizedChart = useStore((s) => s.maximizedChart);
   const chartLayout = useStore((s) => s.chartLayout);
+  const stalled = useStore((s) => s.stalled);
   const live = useStore((s) => s.liveScreen);
   const showLog = useStore((s) => s.showLog);
   const markers = useStore((s) => s.markers);
@@ -61,6 +62,7 @@ export default function App() {
     if (booted) return;
     booted = true;
     restoreActiveCal();
+    restoreMultiCal();
     if (hasWebSerial() || hasWebUsb()) void reconnectKnown();
     else log(tr("Web Serial and WebUSB aren't available in this browser. The simulator still works."), "error");
     // The awaited handover never completes during unload, so queue the hand-back bytes directly.
@@ -82,6 +84,7 @@ export default function App() {
   return (
     <div className="app">
       <Toolbar onMenu={() => setDrawer((d) => !d)} menuOpen={drawer} onCalibrate={() => openTab("cal")} />
+      {stalled && <p className="stalled" role="alert">{t("The NanoVNA stopped answering. Switch it off and on, then press Connect if it does not reconnect by itself. Calibration readings already taken are kept.")}</p>}
       <div className="body"
         onTouchStart={(e) => { const p = e.touches[0]; if (p && window.matchMedia("(max-width: 800px)").matches) touchStart.current = { x: p.clientX, y: p.clientY }; }}
         onTouchEnd={(e) => {
