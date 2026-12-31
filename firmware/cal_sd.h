@@ -1,0 +1,30 @@
+/*
+ * Calibration storage on an SD card, without a filesystem (NanoVNApe for NanoVNA H).
+ *
+ * The calibrations live in the unused gap between the partition table (sector 0) and the
+ * first partition, so a card formatted in the usual way keeps its files. SDC_FIRST and up
+ * are only touched when the partition table proves that gap is free.
+ */
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+
+#define SDC_FIRST     1024        // first sector used; cards made by any current tool start at 2048 or later
+#define SDC_SECTORS   9           // sectors per calibration: sizeof(properties_t) rounded up
+#define SDC_COUNT     32          // places: 15 bands, All HF, Cable and 15 custom ranges
+#define SDC_END       (SDC_FIRST + SDC_COUNT * SDC_SECTORS)
+
+enum { SDC_OK = 0, SDC_NO_CARD, SDC_BAD_LAYOUT, SDC_ERROR };
+
+typedef struct { uint32_t f0, f1; uint16_t points, status; } sdc_info_t;   // status 0 = empty
+
+extern uint32_t sdc_have, sdc_thru;       // bit per place: valid calibration, and with THRU
+
+// Find the card, check it and read what it holds. ok: is this range right for place k?
+int  sdc_scan(bool (*ok)(int k, uint32_t f0, uint32_t f1));
+bool sdc_info(int k, sdc_info_t *o);      // false: empty, or the card can't be read
+int  sdc_save(int k);                     // current_props -> card, then read back and checked
+int  sdc_load(int k);                     // card -> current_props, only after a full check
+int  sdc_delete(int k);
+
+int  sdc_check_mbr(const uint8_t *s);     // SDC_OK when the gap before the first partition is free
