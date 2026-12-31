@@ -11,6 +11,7 @@ import { FilesPanel } from "./components/FilesPanel";
 import { RectChart } from "./components/RectChart";
 import { SmithChart } from "./components/SmithChart";
 import { OverlayChart } from "./components/OverlayChart";
+import { LiveScreen } from "./components/LiveScreen";
 import { MarkerTable } from "./components/MarkerTable";
 import { LogPanel } from "./components/LogPanel";
 import { FirmwareUpdater } from "./components/FirmwareUpdater";
@@ -40,6 +41,7 @@ export default function App() {
   const charts = useStore((s) => s.charts);
   const maximizedChart = useStore((s) => s.maximizedChart);
   const chartLayout = useStore((s) => s.chartLayout);
+  const live = useStore((s) => s.liveScreen);
   const showLog = useStore((s) => s.showLog);
   const markers = useStore((s) => s.markers);
   const lang = useStore((s) => s.lang);
@@ -102,6 +104,7 @@ export default function App() {
           <div className="panel"><Panel /></div>
         </aside>
         <main className="main">
+          {live ? <LiveScreen width={live.width} height={live.height} /> : <>
           <div className={"charts" + layout}>
             {shown.map((c) => {
               const props = { chartIndex: c.i, onMarkers: () => openTab("markers") };
@@ -120,6 +123,7 @@ export default function App() {
               <button className="small readout-expand" onClick={() => setExpandedReadout(expandedReadout === "analysis" ? null : "analysis")} aria-label={t(expandedReadout === "analysis" ? "Restore readouts" : "Expand analysis readout")} title={t(expandedReadout === "analysis" ? "Restore readouts" : "Expand analysis readout")}>{expandedReadout === "analysis" ? "❐" : "▣"}</button>
             </section> : null}
           </div>
+          </>}
           {showLog && (
             <div className="bottom" style={{ gridTemplateColumns: "1fr" }}>
               <LogPanel />
