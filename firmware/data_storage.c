@@ -52,6 +52,9 @@ int config_save(void) {
 
   // write to flash
   flash_program_half_word_buffer((uint16_t*)SAVE_CONFIG_ADDR, (uint16_t*)&config, sizeof(config_t));
+#ifdef __SIMPLE_UI__
+  sui_config_saved();   // NanoVNApe: the erase above also cleared its settings at the end of this page
+#endif
   return 0;
 }
 

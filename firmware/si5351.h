@@ -82,6 +82,17 @@ void si5351_set_frequency_offset(int32_t offset);
 int  si5351_set_frequency(uint32_t freq, uint8_t drive_strength);
 void si5351_set_power(uint8_t drive_strength);
 void si5351_set_band_mode(uint16_t t);
+#ifdef __BAND_MODE_ZEETK__
+// Synthesizer choice: 0 Si5351, 1 MS5351, 2 SWC5351, 3 ZeeTK. ZeeTK is stored as mode 2 plus a
+// flag in a spare config byte, never as mode 3: firmware without this choice doesn't range check
+// _band_mode, so it would read past its table. It sees SWC5351 instead (hugen79's ZK build: ZEETK).
+#define BAND_MODE_SWC5351  2
+#define BAND_MODE_ZEETK    3
+#define BAND_MODE_COUNT    4
+#define BAND_ZEETK_FLAG    0x5A
+uint16_t si5351_get_chip(void);
+void     si5351_select_chip(uint16_t chip);
+#endif
 
 // Defug use functions
 void si5351_bulk_write(const uint8_t *buf, int len);

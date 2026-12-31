@@ -20,6 +20,12 @@
  */
 
 #include "nanovna.h"
+#ifdef __NO_EXPERT__
+// H build: the stock menus and plot-screen handlers stay in the source but are never
+// reached, so the linker drops them; don't warn about each one
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-variable"
+#endif
 #include "hal.h"
 #include "chprintf.h"
 #include <string.h>
@@ -72,6 +78,9 @@ enum {
   UI_NORMAL, UI_MENU, UI_KEYPAD,
 #ifdef __SD_FILE_BROWSER__
   UI_BROWSER,
+#endif
+#ifdef __SIMPLE_UI__
+  UI_SIMPLE,
 #endif
 };
 
@@ -140,6 +149,9 @@ enum {
 #ifdef __SD_CARD_DUMP_FIRMWARE__
   KM_BIN_NAME,
 #endif
+#endif
+#ifdef __SIMPLE_UI__
+  KM_SLOT_NAME,               // Simple mode: name for a saved calibration slot
 #endif
   KM_NONE
 };
@@ -237,6 +249,9 @@ typedef struct {
 
 static void ui_mode_normal(void);
 static void ui_mode_menu(void);
+#ifdef __NO_EXPERT__
+static void ui_mode_simple(void);
+#endif
 static void ui_mode_keypad(int _keypad_mode);
 
 static void menu_draw(uint32_t mask);
@@ -753,6 +768,9 @@ static UI_FUNCTION_ADV_CALLBACK(menu_cal_enh_acb) {
 extern const menuitem_t menu_save[];
 static UI_FUNCTION_CALLBACK(menu_caldone_cb) {
   cal_done();
+#ifdef __SIMPLE_UI__
+  ui_simple_expert_cal();
+#endif
   menu_move_back(false);
   if (data == 0)
     menu_push_submenu(menu_save);
@@ -805,6 +823,9 @@ static UI_FUNCTION_ADV_CALLBACK(menu_recall_acb) {
     return;
   }
   load_properties(data);
+#ifdef __SIMPLE_UI__
+  ui_simple_expert_cal();
+#endif
 }
 
 enum {
@@ -863,6 +884,9 @@ static UI_FUNCTION_ADV_CALLBACK(menu_save_acb) {
     return;
   }
   if (caldata_save(data) == 0) {
+#ifdef __SIMPLE_UI__
+    ui_simple_expert_cal();
+#endif
     menu_move_back(true);
     request_to_redraw(REDRAW_BACKUP | REDRAW_CAL_STATUS);
   }
@@ -1940,14 +1964,22 @@ static UI_FUNCTION_ADV_CALLBACK(menu_band_sel_acb) {
   static const char* gen_names[] = {
     "Si5351",
     "MS5351",
-    "SWC5351"
+    "SWC5351",
+#ifdef __BAND_MODE_ZEETK__
+    "ZeeTK"
+#endif
   };
+#ifdef __BAND_MODE_ZEETK__
+  if (b) b->p1.text = gen_names[si5351_get_chip()];
+  else   si5351_select_chip((si5351_get_chip() + 1) % BAND_MODE_COUNT);
+#else
   if (b) {
     b->p1.text = gen_names[config._band_mode];
     return;
   }
   if (++config._band_mode >= ARRAY_COUNT(gen_names)) config._band_mode = 0;
   si5351_set_band_mode(config._band_mode);
+#endif
 }
 
 #if STORED_TRACES > 0
@@ -2560,7 +2592,14 @@ const menuitem_t menu_config[] = {
   { MT_NEXT, 0, NULL, menu_back } // next-> menu_back
 };
 
+#ifdef __SIMPLE_UI__
+static UI_FUNCTION_CALLBACK(menu_simple_cb);
+static bool sui_keypad_done(int result);
+#endif
 const menuitem_t menu_top[] = {
+#ifdef __SIMPLE_UI__
+  { MT_CALLBACK,0, "NANOVNAPE", menu_simple_cb },
+#endif
   { MT_SUBMENU, 0, "DISPLAY",   menu_display },
   { MT_SUBMENU, 0, "MARKER",    menu_marker },
   { MT_SUBMENU, 0, "STIMULUS",  menu_stimulus },
@@ -2748,6 +2787,9 @@ static void erase_menu_buttons(void) {
 
 //  Menu mode processing
 static void ui_mode_menu(void) {
+#ifdef __NO_EXPERT__
+  ui_mode_simple(); return;
+#endif
   if (ui_mode == UI_MENU)
     return;
 
@@ -2810,11 +2852,50 @@ static void ui_menu_touch(int touch_x, int touch_y) {
 //=====================================================================================================
 enum {NUM_KEYBOARD, TXT_KEYBOARD};
 
+#if defined(__SIMPLE_UI__) && LCD_WIDTH == 480
+// NanoVNApe large keypads (H4): entry box at the top, big keys below, colours from
+// Settings > Theme. Used everywhere the keypads appear, in Expert and NanoVNApe.
+#define SUI_BIGKEYS
+#define KB_ENTRY_H   80                       // entry box height (label + value)
+#define KB_KEY_H     ((LCD_HEIGHT - KB_ENTRY_H) / 4)
+static uint8_t sui_theme;                     // 0 dark, 1 light (defined in simple_ui.c)
+enum {KB_LINE, KB_KEY, KB_ALT, KB_TXT, KB_SEL, KB_SELTXT, KB_ENTRY, KB_ENTRYTXT, KB_LABEL, KB_COUNT};
+static const pixel_t kb_pal[2][KB_COUNT] = {
+  { RGB565(  0,  0,  0), RGB565( 28, 32, 40), RGB565( 48, 56, 70), RGB565(255,255,255), RGB565(245,165, 36),
+    RGB565(  0,  0,  0), RGB565(  0,  0,  0), RGB565(255,255,255), RGB565(245,165, 36) },   // dark
+  { RGB565(  0,  0,  0), RGB565(240,240,240), RGB565(212,218,226), RGB565(  0,  0,  0), RGB565(  0,  0,  0),
+    RGB565(255,255,255), RGB565(255,255,255), RGB565(  0,  0,  0), RGB565( 55, 65, 81) } }; // light
+static void kb_colors(int fg, int bg) {
+  const pixel_t *pal = kb_pal[sui_theme ? 1 : 0];
+  foreground_color = pal[fg]; background_color = pal[bg];
+}
+// Number font glyph at double size, through the drawing buffer (so the remote screen gets it too)
+static void kb_numglyph2(uint8_t ch, int x, int y) {
+  const uint8_t *b = NUM_FONT_GET_DATA(ch);
+  pixel_t *buf = spi_buffer;
+  for (int r = 0; r < NUM_FONT_GET_HEIGHT; r++, b += 2) {
+    for (int k = 0; k < 2; k++) {
+      uint16_t m = (b[0] << 8) | b[1];
+      for (int c = 0; c < NUM_FONT_GET_WIDTH; c++, m <<= 1) {
+        pixel_t px = (m & 0x8000) ? foreground_color : background_color;
+        *buf++ = px; *buf++ = px;
+      }
+    }
+  }
+  lcd_bulk(x, y, NUM_FONT_GET_WIDTH * 2, NUM_FONT_GET_HEIGHT * 2);
+}
+static int kb_strw(const char *s, int n) { int w = 0; while (*s) w += FONT_GET_WIDTH((uint8_t)*s++) * n; return w; }
+static const keypad_pos_t key_pos[] = {
+  [NUM_KEYBOARD] = {0, KB_ENTRY_H, LCD_WIDTH / 4,  KB_KEY_H},
+  [TXT_KEYBOARD] = {0, KB_ENTRY_H, LCD_WIDTH / 10, KB_KEY_H}
+};
+#else
 // Keyboard size and position data
 static const keypad_pos_t key_pos[] = {
   [NUM_KEYBOARD] = {KP_X_OFFSET, KP_Y_OFFSET, KP_WIDTH, KP_HEIGHT},
   [TXT_KEYBOARD] = {KPF_X_OFFSET, KPF_Y_OFFSET, KPF_WIDTH, KPF_HEIGHT}
 };
+#endif
 
 static const keypads_t keypads_freq[] = {
   { 16, NUM_KEYBOARD },     // 16 buttons NUM keyboard (4x4 size)
@@ -3188,6 +3269,15 @@ UI_KEYBOARD_CALLBACK(input_filename) {
 }
 #endif
 
+#ifdef __SIMPLE_UI__
+static void sui_set_slot_name(const char *name);
+UI_KEYBOARD_CALLBACK(input_slotname) {
+  (void)data;
+  if (b) return;
+  sui_set_slot_name(kp_buf);
+}
+#endif
+
 const keypads_list keypads_mode_tbl[KM_NONE] = {
 //                      key format     data for cb    text at bottom        callback function
 [KM_START]           = {KEYPAD_FREQ,   ST_START,      "START",              input_freq     }, // start
@@ -3239,6 +3329,9 @@ const keypads_list keypads_mode_tbl[KM_NONE] = {
 [KM_BIN_NAME]        = {KEYPAD_TEXT,   FMT_BIN_FILE,  "BIN",                input_filename }, // bin filename
 #endif
 #endif
+#ifdef __SIMPLE_UI__
+[KM_SLOT_NAME]       = {KEYPAD_TEXT,   0,             "NAME",               input_slotname }, // slot name
+#endif
 };
 
 // Keyboard callback function for UI button
@@ -3247,6 +3340,38 @@ void ui_keyboard_cb(uint16_t data, button_t *b) {
   if (cb) cb(keypads_mode_tbl[data].data, b);
 }
 
+#ifdef SUI_BIGKEYS
+static void keypad_draw_button(int id) {
+  if (id < 0) return;
+  const keypad_pos_t *p = &key_pos[keypads->type];
+  int x = p->x_offs + (keypads->buttons[id].pos>> 4) * p->width;
+  int y = p->y_offs + (keypads->buttons[id].pos&0xF) * p->height;
+  int w = p->width, h = p->height;
+  uint8_t ch = keypads->buttons[id].c;
+  bool num = keypads->type == NUM_KEYBOARD;
+  bool alt = num ? (ch == KP_BS || (ch >= KP_k && ch != KP_EMPTY)) : (ch == S_LARROW[0] || ch == S_ENTER[0]);
+  bool sel = id == selection;
+  // 2 px dark edge on every key: 4 px dividers between keys
+  kb_colors(KB_LINE, KB_LINE);
+  lcd_fill(x, y, w, 2); lcd_fill(x, y + h - 2, w, 2);
+  lcd_fill(x, y + 2, 2, h - 4); lcd_fill(x + w - 2, y + 2, 2, h - 4);
+  if (ch == KP_EMPTY) {                       // unused key: no face, so it doesn't look tappable
+    kb_colors(KB_ENTRY, KB_ENTRY);
+    lcd_fill(x + 2, y + 2, w - 4, h - 4);
+    return;
+  }
+  kb_colors(sel ? KB_SELTXT : KB_TXT, sel ? KB_SEL : (alt ? KB_ALT : KB_KEY));
+  lcd_fill(x + 2, y + 2, w - 4, h - 4);
+  if (num) {
+    const char *unit = NULL;
+    if (keypads == keypads_freq)              // spell out the frequency units
+      unit = ch == KP_G ? "GHz" : ch == KP_M ? "MHz" : ch == KP_k ? "kHz" : ch == KP_X1 ? "Hz" : NULL;
+    if (unit) lcd_drawstring_size(unit, x + (w - kb_strw(unit, 3)) / 2, y + (h - FONT_GET_HEIGHT * 3) / 2, 3);
+    else      kb_numglyph2(ch, x + (w - NUM_FONT_GET_WIDTH * 2) / 2, y + (h - NUM_FONT_GET_HEIGHT * 2) / 2);
+  } else
+    lcd_drawchar_size(ch, x + (w - FONT_GET_WIDTH(ch) * 3) / 2, y + (h - FONT_GET_HEIGHT * 3) / 2, 3);
+}
+#else
 static void keypad_draw_button(int id) {
   if (id < 0) return;
   button_t button;
@@ -3288,6 +3413,8 @@ static void keypad_draw_button(int id) {
   }
 }
 
+#endif
+
 static void draw_keypad(void) {
   for(int i = 0; i < keypads->size; i++)
     keypad_draw_button(i);
@@ -3295,6 +3422,18 @@ static void draw_keypad(void) {
 
 static int period_pos(void) {int j; for (j = 0; kp_buf[j] && kp_buf[j] != '.'; j++); return j;}
 
+#ifdef SUI_BIGKEYS
+static void draw_numeric_area_frame(void) {
+  kb_colors(KB_LABEL, KB_ENTRY);
+  lcd_fill(0, 0, LCD_WIDTH, KB_ENTRY_H - 2);
+  char label[24]; const char *s = keypads_mode_tbl[keypad_mode].name; int i;
+  for (i = 0; s[i] && i < (int)sizeof label - 1; i++) label[i] = s[i] == '\n' ? ' ' : s[i];  // one line
+  label[i] = 0;
+  lcd_drawstring_size(label, 10, 6, 2);
+  kb_colors(KB_LINE, KB_LINE);
+  lcd_fill(0, KB_ENTRY_H - 2, LCD_WIDTH, 2);
+}
+#else
 static void draw_numeric_area_frame(void) {
   lcd_set_colors(LCD_INPUT_TEXT_COLOR, LCD_INPUT_BG_COLOR);
   lcd_fill(0, LCD_HEIGHT-NUM_INPUT_HEIGHT, LCD_WIDTH, NUM_INPUT_HEIGHT);
@@ -3303,9 +3442,17 @@ static void draw_numeric_area_frame(void) {
   lcd_drawstring(10, LCD_HEIGHT-(FONT_STR_HEIGHT * lines + NUM_INPUT_HEIGHT)/2, label);
 }
 
+#endif
+
 static void draw_numeric_input(const char *buf) {
-  uint16_t x = 14 + FONT_STR_WIDTH(12), space;
+#ifdef SUI_BIGKEYS
+  // value at double size under the label: 12 characters with grouping gaps fit the width
+  uint16_t x = 4, space, gap = 4, group = 12, cw = NUM_FONT_GET_WIDTH * 2, chh = NUM_FONT_GET_HEIGHT * 2;
+  uint16_t y = KB_ENTRY_H - 2 - 4 - chh;
+#else
+  uint16_t x = 14 + FONT_STR_WIDTH(12), space, gap = 2, group = 10, cw = NUM_FONT_GET_WIDTH, chh = NUM_FONT_GET_HEIGHT;
   uint16_t y = LCD_HEIGHT-(NUM_FONT_GET_HEIGHT+NUM_INPUT_HEIGHT)/2;
+#endif
   uint32_t xsim;
 #ifdef __USE_RTC__
   if ((1<<keypad_mode)&((1<<KM_RTC_DATE)|(1<<KM_RTC_TIME)))
@@ -3313,7 +3460,11 @@ static void draw_numeric_input(const char *buf) {
   else
 #endif
     xsim = (0b00100100100100100 >>(2-(period_pos()%3)))&(~1);
+#ifdef SUI_BIGKEYS
+  kb_colors(KB_ENTRYTXT, KB_ENTRY);
+#else
   lcd_set_colors(LCD_INPUT_TEXT_COLOR, LCD_INPUT_BG_COLOR);
+#endif
   while(*buf) {
     int c = *buf++;
          if (c == '.') {c = KP_PERIOD;xsim<<=4;}
@@ -3321,17 +3472,40 @@ static void draw_numeric_input(const char *buf) {
     else if (c >= '0' && c <= '9') c-= '0';
     else continue;
     // Add space before char
-    space = 2 + 10 * (xsim & 1);
+    space = gap + group * (xsim & 1);
     xsim>>= 1;
-    lcd_fill(x, y, space, NUM_FONT_GET_HEIGHT);
+    lcd_fill(x, y, space, chh);
     x+= space;
+#ifdef SUI_BIGKEYS
+    kb_numglyph2(c, x, y);
+#else
     lcd_drawfont(c, x, y);
-    x+= NUM_FONT_GET_WIDTH;
+#endif
+    x+= cw;
   }
-  lcd_fill(x, y, NUM_FONT_GET_WIDTH+2+10, NUM_FONT_GET_HEIGHT);
+#ifdef SUI_BIGKEYS
+  if (x < LCD_WIDTH) lcd_fill(x, y, LCD_WIDTH - x, chh);   // clear what a longer value left behind
+#else
+  lcd_fill(x, y, cw+gap+group, chh);
+#endif
 }
 
 static void draw_text_input(const char *buf) {
+#ifdef SUI_BIGKEYS
+  // triple size; a long name drops to double size, then shows its end. Cursor after the text.
+  static uint8_t last_n;
+  int len = strlen(buf), n = (len + 1) * FONT_WIDTH * 3 <= LCD_WIDTH - 20 ? 3 : 2;
+  int maxc = (LCD_WIDTH - 20) / (FONT_WIDTH * n) - 1;
+  if (len > maxc) buf += len - maxc;
+  int top = 30, y = KB_ENTRY_H - 2 - 6 - FONT_GET_HEIGHT * n;
+  kb_colors(KB_ENTRYTXT, KB_ENTRY);
+  if (n != last_n) lcd_fill(0, top, LCD_WIDTH, KB_ENTRY_H - 2 - top);
+  last_n = n;
+  int x = lcd_drawstring_size(buf, 10, y, n);
+  lcd_fill(x, y, LCD_WIDTH - x, FONT_GET_HEIGHT * n);
+  kb_colors(KB_ENTRY, KB_ENTRYTXT);
+  lcd_fill(x + 2, y + FONT_GET_HEIGHT * n - n - 1, FONT_WIDTH * n, n + 1);   // cursor
+#else
   lcd_set_colors(LCD_INPUT_TEXT_COLOR, LCD_INPUT_BG_COLOR);
 #if 0
   uint16_t x = 14 + FONT_STR_WIDTH(5);
@@ -3344,6 +3518,7 @@ static void draw_text_input(const char *buf) {
   int y = LCD_HEIGHT - (FONT_GET_HEIGHT * n + NUM_INPUT_HEIGHT)/2;
   x = lcd_drawstring_size(buf, x, y, n);
   lcd_fill(x, y, FONT_WIDTH * n, FONT_GET_HEIGHT * n);
+#endif
 #endif
 }
 
@@ -3423,6 +3598,9 @@ static void ui_mode_keypad(int mode) {
 //  menu_draw(-1);
   draw_keypad();
   draw_numeric_area_frame();
+#ifdef SUI_BIGKEYS
+  if (keypads->type == TXT_KEYBOARD) draw_text_input(kp_buf);   // show the cursor
+#endif
 }
 
 static void keypad_click(int key) {
@@ -3431,6 +3609,9 @@ static void keypad_click(int key) {
   int result = keypads->type == NUM_KEYBOARD ? num_keypad_click(c, index) : txt_keypad_click(c, index);
   if (result == K_DONE) ui_keyboard_cb(keypad_mode, NULL); // apply input done
   // Exit loop on done or cancel
+#ifdef __SIMPLE_UI__
+  if (result != K_CONTINUE && sui_keypad_done(result)) return;   // custom range entry from Simple mode
+#endif
   if (result != K_CONTINUE)
     ui_mode_normal();
 }
@@ -3482,6 +3663,9 @@ static void ui_keypad_lever(uint16_t status) {
 //                                 Normal plot functions
 //=====================================================================================================
 static void ui_mode_normal(void) {
+#ifdef __NO_EXPERT__
+  ui_mode_simple(); return;          // no stock screens on this build
+#endif
   if (ui_mode == UI_NORMAL)
     return;
 
@@ -3491,6 +3675,10 @@ static void ui_mode_normal(void) {
 #ifdef __SD_FILE_BROWSER__
   if (ui_mode == UI_KEYPAD || ui_mode == UI_BROWSER)
     request_to_redraw(REDRAW_ALL);
+#ifdef __SIMPLE_UI__
+  if (ui_mode == UI_SIMPLE)
+    request_to_redraw(REDRAW_ALL);
+#endif
 #else
   if (ui_mode == UI_KEYPAD)
     request_to_redraw(REDRAW_ALL);
@@ -3701,15 +3889,26 @@ static void ui_normal_touch(int touch_x, int touch_y) {
 }
 //================================== end normal plot input ============================================
 
+// Simple mode screens (needs the static menu and mode functions above)
+#include "simple_ui.c"
+
 static const struct {
   void (*button)(uint16_t status);
   void (*touch)(int touch_x, int touch_y);
 } ui_handler[] = {
+#ifdef __NO_EXPERT__
+  [UI_NORMAL ] = {ui_simple_lever , ui_simple_touch},
+  [UI_MENU   ] = {ui_simple_lever , ui_simple_touch},
+#else
   [UI_NORMAL ] = {ui_normal_lever , ui_normal_touch},
   [UI_MENU   ] = {ui_menu_lever   , ui_menu_touch},
+#endif
   [UI_KEYPAD ] = {ui_keypad_lever , ui_keypad_touch},
 #ifdef __SD_FILE_BROWSER__
   [UI_BROWSER] = {ui_browser_lever, ui_browser_touch},
+#endif
+#ifdef __SIMPLE_UI__
+  [UI_SIMPLE ] = {ui_simple_lever , ui_simple_touch},
 #endif
 };
 

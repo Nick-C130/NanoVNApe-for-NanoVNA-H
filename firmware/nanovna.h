@@ -84,6 +84,25 @@
 #endif
 // Add measure module option (allow made some measure calculations on data)
 #define __VNA_MEASURE_MODULE__
+// NanoVNApe (Simple mode UI): guided screens on top of NanoVNA-D (H4 only, 480x320)
+#define __SIMPLE_UI__
+#if defined(NANOVNA_F303)
+#define NANOVNAPE_VERSION "0.7.3"
+// Fourth synthesizer choice: ZeeTK boards (H4 4.4_ZK: SJWCH5351 generator, ZeeTK NE602A mixers)
+#define __BAND_MODE_ZEETK__
+#else
+// NanoVNApe for NanoVNA H: no room for both, so NanoVNApe replaces the stock menus and
+// trace display, and these stock features go to make space (about 96 KB of code fits)
+#define NANOVNAPE_VERSION "0.1.3"
+#define __NO_EXPERT__
+#undef __VNA_MEASURE_MODULE__   // the MEASURE menu (NanoVNApe has its own measurements)
+#undef __USE_SMOOTH__
+#undef __USE_SERIAL_CONSOLE__
+#undef __USE_GRID_VALUES__
+#undef __FLIP_DISPLAY__
+#undef __CAPTURE_RLE8__         // plain "capture" still works (NanoVNApe Companion)
+#undef __USE_SD_CARD__          // no S1P or S2P saving on the H; save from a PC over USB
+#endif
 // Add Z normalization feature
 //#define __VNA_Z_RENORMALIZATION__
 
@@ -1008,7 +1027,8 @@ typedef struct config {
   uint32_t _xtal_freq;
   float    _measure_r;
   uint8_t  _band_mode;
-  uint8_t  _reserved[3];
+  uint8_t  _band_zeetk;   // NanoVNApe: BAND_ZEETK_FLAG with _band_mode 2 = ZeeTK (was reserved, 0)
+  uint8_t  _reserved[2];
   uint32_t checksum;
 } config_t;
 
@@ -1404,6 +1424,12 @@ void clear_all_config_prop_data(void);
 //#define UI_USE_LEVELER_SEARCH_MODE
 
 void ui_init(void);
+#ifdef __SIMPLE_UI__
+void ui_enter_simple(void);
+void ui_simple_sweep_done(void);
+void ui_simple_expert_cal(void);
+void sui_config_saved(void);
+#endif
 void ui_process(void);
 
 void handle_touch_interrupt(void);

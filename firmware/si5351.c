@@ -143,7 +143,11 @@ void si5351_init(void) {
     si5351_bulk_write(p, len);
     p += len;
   }
+#ifdef __BAND_MODE_ZEETK__
+  si5351_set_band_mode(si5351_get_chip());
+#else
   si5351_set_band_mode(config._band_mode);
+#endif
   // Set any (let it be XTALFREQ) frequency for AIC can run
   si5351_set_frequency(XTALFREQ, 0);
 }
@@ -254,7 +258,12 @@ si5351_setupMultisynth(uint32_t  channel,
 
   // Configure the clk control and enable the output
   chctrl|= SI5351_CLK_INPUT_MULTISYNTH_N;
+#ifdef __BAND_MODE_ZEETK__
+  // div is in 1/128 steps. ZeeTK follows its maker: integer mode only for an even whole divider
+  if (num == 0 && (si5351_get_chip() != BAND_MODE_ZEETK || (div & 0xFF) == 0))
+#else
   if (num == 0)
+#endif
     chctrl|= SI5351_CLK_INTEGER_MODE;
   if (clk_cache[channel] != chctrl) {
     si5351_write(SI5351_REG_16_CLK0_CONTROL + channel, chctrl);
@@ -429,10 +438,42 @@ CONST_BAND band_strategy_t band_strategy_SWC5351[] = {
   {           11, SI5351_FIXED_MULT,{ 4},11,13, SI5351_CLK_DRIVE_STRENGTH_8MA, SI5351_CLK_DRIVE_STRENGTH_8MA, 40, 40, 11*12*4}  // 9
 };
 
+#ifdef __BAND_MODE_ZEETK__
+// Mode for boards with the ZeeTK NE602A mixers and SJWCH5351 generator (H4 4.4_ZK).
+// Values from hugen79/NanoVNA-H, band_strategy_37H_SJWCH5351 (GPL)
+CONST_BAND band_strategy_t band_strategy_SJWCH5351[] = {
+  {           0U,                0, { 0}, 0, 0,                            -1,                            -1, -1, -1,       1}, // 0
+  {       32000U, SI5351_FIXED_PLL, { 6}, 1, 1, SI5351_CLK_DRIVE_STRENGTH_6MA, SI5351_CLK_DRIVE_STRENGTH_4MA,  0,  0,       1}, // 1
+  {   130000000U, SI5351_FIXED_PLL, {40}, 1, 1, SI5351_CLK_DRIVE_STRENGTH_6MA, SI5351_CLK_DRIVE_STRENGTH_4MA,  0,  0,       1}, // 2
+  {            1, SI5351_FIXED_MULT,{ 4}, 1, 1, SI5351_CLK_DRIVE_STRENGTH_6MA, SI5351_CLK_DRIVE_STRENGTH_4MA,  0,  0,       1}, // 3
+  {   588000000U, SI5351_FIXED_MULT,{ 6}, 3, 5, SI5351_CLK_DRIVE_STRENGTH_6MA, SI5351_CLK_DRIVE_STRENGTH_6MA,  5,  5,   3*5*4}, // 4
+  {            3, SI5351_FIXED_MULT,{ 4}, 3, 5, SI5351_CLK_DRIVE_STRENGTH_6MA, SI5351_CLK_DRIVE_STRENGTH_6MA,  5,  5,   3*5*4}, // 5
+  {            5, SI5351_FIXED_MULT,{ 4}, 5, 7, SI5351_CLK_DRIVE_STRENGTH_6MA, SI5351_CLK_DRIVE_STRENGTH_6MA,  5,  5,   5*7*4}, // 6
+  {            7, SI5351_FIXED_MULT,{ 4}, 7, 9, SI5351_CLK_DRIVE_STRENGTH_8MA, SI5351_CLK_DRIVE_STRENGTH_8MA, 40, 40,   7*9*4}, // 7
+  {            9, SI5351_FIXED_MULT,{ 4}, 9,11, SI5351_CLK_DRIVE_STRENGTH_8MA, SI5351_CLK_DRIVE_STRENGTH_8MA, 50, 50,  9*11*4}, // 8
+  {           11, SI5351_FIXED_MULT,{ 4},11,13, SI5351_CLK_DRIVE_STRENGTH_8MA, SI5351_CLK_DRIVE_STRENGTH_8MA, 55, 55, 11*12*4}  // 9
+};
+
+uint16_t si5351_get_chip(void) {
+  if (config._band_mode == BAND_MODE_SWC5351 && config._band_zeetk == BAND_ZEETK_FLAG) return BAND_MODE_ZEETK;
+  return config._band_mode < BAND_MODE_ZEETK ? config._band_mode : 0;
+}
+
+void si5351_select_chip(uint16_t chip) {
+  config._band_mode  = chip == BAND_MODE_ZEETK ? BAND_MODE_SWC5351 : chip;
+  config._band_zeetk = chip == BAND_MODE_ZEETK ? BAND_ZEETK_FLAG : 0;
+  si5351_set_band_mode(chip);
+  si5351_reset_cache();   // the tables use different PLL settings: set everything up again
+}
+#endif
+
 void si5351_set_band_mode(uint16_t t) {
   static const band_strategy_t *bs[] = {
 #if defined(NANOVNA_F303)
-    band_strategy_H4_SI5351,  band_strategy_36H_MS5351, band_strategy_SWC5351
+    band_strategy_H4_SI5351,  band_strategy_36H_MS5351, band_strategy_SWC5351,
+#ifdef __BAND_MODE_ZEETK__
+    band_strategy_SJWCH5351
+#endif
 #else
     band_strategy_33H_SI5351, band_strategy_36H_MS5351, band_strategy_SWC5351
 #endif
@@ -561,7 +602,13 @@ si5351_set_frequency(uint32_t freq, uint8_t drive_strength)
       si5351_setupPLL_freq(SI5351_REG_PLL_A, (uint64_t)ofreq * fdiv, omul);  // set PLLA freq = (ofreq/omul)*fdiv
       si5351_setupPLL_freq(SI5351_REG_PLL_B, (uint64_t) freq * fdiv,  mul);  // set PLLB freq = ( freq/ mul)*fdiv
       // Setup CH0 and CH1 constant fdiv divider at change
-      if (band_s[current_band].div != band_s[band].div) {
+      if (band_s[current_band].div != band_s[band].div
+#ifdef __BAND_MODE_ZEETK__
+          // ZeeTK: the drive also changes between bands with the same divider (at 5x threshold),
+          // and band 1 has PLL N = 6, the same number as band 4's divider
+          || (band_s == band_strategy_SJWCH5351 && current_band != band)
+#endif
+         ) {
         si5351_setupMultisynth(OFREQ_CHANNEL, fdiv<<7, 0, 1, rdiv, ods | SI5351_CLK_PLL_SELECT_A);
         si5351_setupMultisynth( FREQ_CHANNEL, fdiv<<7, 0, 1, rdiv,  ds | SI5351_CLK_PLL_SELECT_B);
       }

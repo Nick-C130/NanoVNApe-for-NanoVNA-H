@@ -141,7 +141,11 @@ const char *info_about[]={
   "IF:"define_to_STR(FREQUENCY_IF_K)"k, "\
   "ADC:"define_to_STR(AUDIO_ADC_FREQ_K1)"k, "\
   "Lcd:"define_to_STR(LCD_WIDTH)"x"define_to_STR(LCD_HEIGHT)\
-  "]",  "Build Time: " __DATE__ " - " __TIME__,
+  "]",
+#ifdef __SIMPLE_UI__
+  "NanoVNApe V" NANOVNAPE_VERSION " by TheSmokinApe",
+#endif
+  "Build Time: " __DATE__ " - " __TIME__,
 //  "Kernel: " CH_KERNEL_VERSION,
 //  "Compiler: " PORT_COMPILER_NAME,
   "Architecture: " PORT_ARCHITECTURE_NAME " Core Variant: " PORT_CORE_VARIANT_NAME,
@@ -235,6 +239,10 @@ static THD_FUNCTION(Thread1, arg)
  * UI (menu, touch, buttons) and plot initialize
  */
   ui_init();
+#ifdef __SIMPLE_UI__
+  // Start in NanoVNApe screens (the Expert tile and the NANOVNAPE menu item switch between them)
+  ui_enter_simple();
+#endif
   //Initialize graph plotting
   plot_init();
   while (1) {
@@ -3139,6 +3147,7 @@ static bool shell_check_connect(void){
 
 // Init shell I/O connection over USB
 static void shell_init_connection(void){
+  osalThreadQueueObjectInit(&shell_thread);   // NanoVNApe: was only done with the serial console; the first queued USB command crashed without it
 /*
  * Initializes and start serial-over-USB CDC driver SDU1, connected to USBD1
  */

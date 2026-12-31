@@ -1726,8 +1726,18 @@ void draw_all(void) {
   if (redraw_request & REDRAW_BACKUP)
     update_backup_data();
 #endif
+#ifdef __NO_EXPERT__
+  // NanoVNApe owns the whole screen on this build: no stock traces, cells or status
+  if (redraw_request & REDRAW_PLOT) ui_simple_sweep_done();
+  redraw_request = 0; return;
+#endif
   if (redraw_request & REDRAW_PLOT) plot_into_index();
-  if (area_width == 0) {redraw_request = 0; return;}
+  if (area_width == 0) {
+#ifdef __SIMPLE_UI__
+    if (redraw_request & REDRAW_PLOT) ui_simple_sweep_done();   // Simple mode owns the screen
+#endif
+    redraw_request = 0; return;
+  }
   if (redraw_request & REDRAW_CLRSCR) {
     lcd_set_background(LCD_BG_COLOR);
     lcd_clear_screen();
