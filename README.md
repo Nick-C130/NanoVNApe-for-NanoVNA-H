@@ -1,11 +1,7 @@
 # NanoVNApe-for-NanoVNA-H
-> **This fork: test build V0.1.3-sd2.** Deleting a calibration works, a band is green only when that exact
-> range is calibrated, and calibrations save to the microSD card (see [SDCARD.md](firmware/SDCARD.md)).
-> USB no longer stops answering after a badly timed interrupt.
-> Source is in [firmware](firmware), sizes in [SIZE.md](firmware/SIZE.md). Tested on a simulator, not yet on hardware.
->
-> Flash [the test build](<V0.1.3-sd2/NanoVNApe for NanoVNA H V0.1.3-sd2.bin>) (SHA-256 `a20e8295f1708e60018dfdfb26272b80532dbab62c2428a45b8648010316bcf4`).
-> To go back, flash [V0.1.3](<V0.1.3/NanoVNApe for NanoVNA H V0.1.3.bin>).
+> **DO NOT FLASH test builds V0.1.3-sd1 or V0.1.3-sd2.** sd1 does not start on a real NanoVNA-H (black screen),
+> and sd2 was built the same way. Both files have been removed while the cause is found.
+> Use [V0.1.3](<V0.1.3/NanoVNApe for NanoVNA H V0.1.3.bin>). The source in [firmware](firmware) has the same problem.
 
 USE AT YOUR OWN RISK & MAKE SURE YOU INSTALL THE CORRECT VERSION
 
