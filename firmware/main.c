@@ -60,6 +60,7 @@ static char shell_line[VNA_SHELL_MAX_LENGTH];
 static char *shell_args[VNA_SHELL_MAX_ARGUMENTS + 1];
 static uint16_t shell_nargs;
 static volatile vna_shellcmd_t  shell_function = 0;
+volatile bool shell_direct = false;       // a command is running outside the sweep thread
 
 #define ENABLED_DUMP_COMMAND
 // Allow get threads debug info
@@ -3245,8 +3246,11 @@ static void VNAShell_executeLine(char *line)
 //      do {
 //        chThdSleepMilliseconds(10);
 //      } while (shell_function);
-    } else
+    } else {
+      shell_direct = true;
       scp->sc_function(shell_nargs - 1, &shell_args[1]);
+      shell_direct = false;
+    }
 //  DEBUG_LOG(10, "ok");
   } else if (**shell_args) // unknown command (not empty), ignore <CR>
     shell_printf("%s?" VNA_SHELL_NEWLINE_STR, shell_args[0]);

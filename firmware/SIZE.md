@@ -9,6 +9,7 @@ Sizes are bytes of `build/H.bin`, arm-none-eabi-gcc 13.2.1.
 | V0.1.3, same features, new flags (before `-fno-tree-loop-optimize`) | 85,208 | 13,096 |
 | V0.1.3-sd1: delete fix, exact-match dots, SD calibrations | 90,168 | 8,136 |
 | V0.1.3-sd2: sd1 and the USB lockup fix | 90,208 | 8,096 |
+| V0.1.3-sd3: start-up fix, larger interrupt stack | 90,252 | 8,052 |
 
 No feature was removed.
 
@@ -48,3 +49,9 @@ Raw sectors were used instead.
 
 Packing the 5 flash slots (4,252 bytes used of 6,144 each) would give about 8 KB more, but slots
 saved by the stock firmware could no longer be read.
+
+## A cost of building for size
+
+`-Os` and `-Oz` stop aligning byte arrays. Code that reads a byte array 16 bits at a time then faults on the
+H's Cortex-M0. That is why sd1 did not start: the USB descriptors landed on an odd address. The USB driver now
+copies bytes. sd1 and sd2 must not be used.
