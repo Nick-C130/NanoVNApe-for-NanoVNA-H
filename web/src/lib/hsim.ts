@@ -14,6 +14,8 @@ export class HSimLink extends LinkBase {
   sent: string[] = [];
   /** Return fewer lines for the next `dropLines` scans (for tests). */
   dropLines = 0;
+  /** Lock up after this many more scans: no replies, and writes never finish (for tests). */
+  stallAfterScans = Infinity;
   private line = "";
   private refresh: ReturnType<typeof setInterval> | undefined;
   private sweepX = 0;
@@ -85,11 +87,13 @@ export class HSimLink extends LinkBase {
 
   protected async write(bytes: Uint8Array): Promise<void> {
     if (this.closed) throw new Error("Simulator closed.");
+    if (this.stallAfterScans < 0) return new Promise(() => undefined);
     for (const b of bytes) {
       if (b !== 13) { if (b >= 32) this.line += String.fromCharCode(b); continue; }
       const cmd = this.line.trim();
       this.line = "";
       this.sent.push(cmd);
+      if (cmd.startsWith("scan") && --this.stallAfterScans < 0) return;
       const [name, x, y] = cmd.split(/\s+/);
       if (name === "capture") {
         setTimeout(() => { this.push(new TextEncoder().encode("capture\r\n")); this.push(this.frame()); this.push(new TextEncoder().encode("ch> ")); }, 1);

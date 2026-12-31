@@ -57,6 +57,12 @@ export function ifbwChoices(maxBandwidth: number): { hz: number; index: number }
   return group.divisors.map((d) => ({ hz: Math.floor(group.max / d), index: d - 1 }));
 }
 
+/** The device answers nothing any more, not even an empty line. Only switching it off and on helps. */
+export class DeviceStalledError extends Error {
+  constructor() { super("The device stopped answering."); this.name = "DeviceStalledError"; }
+}
+const WRITE_TIMEOUT_MS = 3000;
+
 export class NanoVNA {
   readonly link: LinkBase;
   info: DeviceInfo | null = null;
@@ -94,11 +100,39 @@ export class NanoVNA {
     return new Uint8Array(out.slice(0, -delimiter.length));
   }
 
+  /** A locked-up device also stops accepting data, and then the write itself would wait forever. */
+  private async sendLine(command: string) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const write = this.link.send(new TextEncoder().encode(command + "\r"));
+    try {
+      await Promise.race([write, new Promise((_, reject) => { timer = setTimeout(() => reject(new DeviceStalledError()), WRITE_TIMEOUT_MS); })]);
+    } catch (e) {
+      write.catch(() => undefined);
+      throw e;
+    } finally { clearTimeout(timer); }
+  }
+
+  /** The reply to a scan starts only when the sweep is done, so allow for the bandwidth. */
+  private scanTimeout(points: number): number {
+    if (!this.ifbw) return 60000;
+    return Math.max(20000, 5000 + 3 * points * 2 * (1000 / this.ifbw + 2));
+  }
+
   /** Send one command and return the lines it printed (echo and blanks removed). */
   private async cmd(command: string, timeout = 4000): Promise<string[]> {
     this.link.flush();
-    await this.link.send(new TextEncoder().encode(command + "\r"));
-    const text = new TextDecoder().decode(await this.readUntil("ch>", timeout));
+    await this.sendLine(command);
+    let reply: Uint8Array;
+    try { reply = await this.readUntil("ch>", timeout); }
+    catch (e) {
+      if (this.link.closed) throw e;
+      // Lost bytes and a locked-up device look the same so far. A live one answers an empty line at once.
+      this.link.flush();
+      await this.sendLine("");
+      try { await this.readUntil("ch>", 2000); } catch { throw this.link.closed ? e : new DeviceStalledError(); }
+      throw new Error("The device's reply was incomplete.", { cause: e });
+    }
+    const text = new TextDecoder().decode(reply);
     return text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "" && l !== command);
   }
 
@@ -172,7 +206,7 @@ export class NanoVNA {
 
   /** Send "refresh off" and discard whatever the device was still drawing. */
   private async stopRefresh() {
-    await this.link.send(new TextEncoder().encode("\rrefresh off\r"));
+    await this.sendLine("\rrefresh off");
     const end = Date.now() + 2000;
     do { this.link.flush(); await this.link.waitForData(200); } while (this.link.pending && !this.link.closed && Date.now() < end);
     this.link.flush();
@@ -190,14 +224,14 @@ export class NanoVNA {
       await this.stopRefresh();
       await this.cmd("resume", 3000);
       this.link.flush();
-      await this.link.send(new TextEncoder().encode("capture\r"));
+      await this.sendLine("capture");
       await this.readUntil("\n", 4000); // discard the echoed command line
       const px = decodeFrame(await this.link.read(size.width * size.height * 2, 15000));
       onUpdate(px);
       const stream = new ScreenStream(size.width, size.height, px);
       this.live = true;
       try {
-        await this.link.send(new TextEncoder().encode("refresh on\r"));
+        await this.sendLine("refresh on");
         while (!signal.aborted) {
           await this.link.waitForData(100);
           if (this.link.closed) throw new Error("The device was disconnected.");
@@ -211,8 +245,8 @@ export class NanoVNA {
   }
   private live = false;
   /** Press (or drag) and release on the device's screen. Only while the live screen is on. */
-  async touch(x: number, y: number) { if (this.live) await this.link.send(new TextEncoder().encode(`touch ${x} ${y}\r`)); }
-  async release(x: number, y: number) { if (this.live) await this.link.send(new TextEncoder().encode(`release ${x} ${y}\r`)); }
+  async touch(x: number, y: number) { if (this.live) await this.sendLine(`touch ${x} ${y}`); }
+  async release(x: number, y: number) { if (this.live) await this.sendLine(`release ${x} ${y}`); }
 
   // ---- The nanoVNA-H family has no equivalent for these LiteVNA registers: no-ops.
   async setAverage(_n: number) {}
@@ -228,6 +262,7 @@ export class NanoVNA {
       // One argument is the divisor index. Without a known range, the two-argument form makes the
       // firmware convert Hz (`bandwidth <Hz> <anything>`), which older firmware simply ignores.
       await this.cmd(index != null ? `bandwidth ${index}` : `bandwidth ${Math.round(hz)} 1`, 3000);
+      this.ifbw = choices.find((c) => c.index === index)?.hz ?? 0;
     });
   }
   /** Set the Si5351A output level: 0–3 fixed, or 255 for auto. */
@@ -286,7 +321,7 @@ export class NanoVNA {
       const width = this.info?.model === "NanoVNA-H4" ? 480 : 320;
       const height = this.info?.model === "NanoVNA-H4" ? 320 : 240;
       this.link.flush();
-      await this.link.send(new TextEncoder().encode("capture\r"));
+      await this.sendLine("capture");
       await this.readUntil("\n", 4000); // discard the echoed command line
       const raw = await this.link.read(width * height * 2, timeout);
       const rgba = new Uint8ClampedArray(width * height * 4);
@@ -308,10 +343,10 @@ export class NanoVNA {
     let freqs: number[], s11: Complex[], s21: Complex[];
 
     if (this.method === "scan_mask") {
-      freqs = (await this.cmd(`scan ${start} ${stop} ${n} 0b001`, 60000)).map((l) => parseInt(l, 10));
+      freqs = (await this.cmd(`scan ${start} ${stop} ${n} 0b001`, this.scanTimeout(n))).map((l) => parseInt(l, 10));
       // 0b110 = S11+S21; 0b1000 = SCAN_MASK_NO_CALIBRATION (return raw so we apply our own cal).
       const dataMask = this.deviceCal ? 0b110 : 0b1110;
-      const lines = await this.cmd(`scan ${start} ${stop} ${n} 0b${dataMask.toString(2)}`, 60000);
+      const lines = await this.cmd(`scan ${start} ${stop} ${n} 0b${dataMask.toString(2)}`, this.scanTimeout(n));
       s11 = []; s21 = [];
       for (const l of lines) {
         const p = l.split(/\s+/);
@@ -345,7 +380,7 @@ export class NanoVNA {
     return this.exclusive(async () => {
       if (this.method !== "scan_mask") throw new Error("This firmware cannot return uncorrected readings.");
       const mask = 0b111000 | 0b011 | (withS21 ? 0b100 : 0);
-      const lines = await this.cmd(`scan ${startHz} ${stopHz} ${points} 0b${mask.toString(2)}`, 60000);
+      const lines = await this.cmd(`scan ${startHz} ${stopHz} ${points} 0b${mask.toString(2)}`, this.scanTimeout(points));
       return lines.map((l) => {
         const v = l.split(/\s+/).map(Number);
         if (v.length !== (withS21 ? 5 : 3)) throw new Error(`Unexpected scan reply: "${l}"`);

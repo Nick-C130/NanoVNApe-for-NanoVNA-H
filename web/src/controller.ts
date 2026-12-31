@@ -1,7 +1,7 @@
 // Device control and data flow: connect, sweep, calibrate, markers, memories, files.
 import { LiteVNA, AbortError, sleep, type SweepPoint } from "./lib/litevna";
 import { planErrorText, planHasGaps, SweepPlanError, type SweepPlan, type SweepSegment } from "./lib/sweepPlan";
-import { NanoVNA, ifbwChoices } from "./lib/nanovna";
+import { NanoVNA, ifbwChoices, DeviceStalledError } from "./lib/nanovna";
 import { LibreVNA, LIBREVNA_USB_FILTERS } from "./lib/librevna";
 import { flashLiteVna } from "./lib/flash";
 import { isDfuDevice } from "./lib/dfu";
@@ -21,7 +21,7 @@ import { useStore, get, log, set, TRACE_COLORS, collectSettings, applySettings, 
 import { checkError, findCal, MultiCalSession, type CalRange, type MultiStandard } from "./lib/multiCal";
 import { HSimLink } from "./lib/hsim";
 import { tr } from "./i18n";
-import { familyForModel, readProfiles, writeProfiles, readActiveProfile, writeActiveProfile, readActiveCalSet, readCalSets, writeActiveCalSet, writeCalSets, type CalSet } from "./profiles";
+import { familyForModel, readProfiles, writeProfiles, readActiveProfile, writeActiveProfile, readActiveCalSet, readCalSets, writeActiveCalSet, writeCalSets, readCalDraft, writeCalDraft, type CalSet } from "./profiles";
 
 let vna: LiteVNA | NanoVNA | LibreVNA | null = null;
 const vnaUsbFilters = [...USB_FILTERS, ...LIBREVNA_USB_FILTERS];
@@ -61,6 +61,17 @@ function connectionLost(l: LinkBase) {
   }
   log(tr("The device was disconnected."), "error");
   void l.close().catch(() => undefined);
+}
+
+/** Handle a device that locked up: drop the link so nothing waits on it. True when `e` was that. */
+function handleStall(e: unknown): boolean {
+  if (!(e instanceof DeviceStalledError)) return false;
+  if (link) {
+    log(tr("The device stopped answering. Switch it off and on."), "error");
+    connectionLost(link);
+    set({ stalled: true });
+  }
+  return true;
 }
 
 function watchReconnect() {
@@ -122,7 +133,9 @@ async function readAvailable(l: LinkBase, max: number, timeout = 300): Promise<U
 /** Probe the link: a "ch>" text prompt → nanoVNA; otherwise the LiteVNA binary protocol. */
 async function detectDriver(l: LinkBase): Promise<"nanovna" | "litevna"> {
   l.flush();
-  await l.send(new Uint8Array([0x0d, 0x0d])); // two CRs: nanoVNA prints "ch>", LiteVNA replies '2'
+  // A locked-up device never accepts the bytes.
+  const sent = l.send(new Uint8Array([0x0d, 0x0d])).then(() => true);
+  if (!(await Promise.race([sent, sleep(3000).then(() => false)]))) { sent.catch(() => undefined); throw new DeviceStalledError(); } // two CRs: nanoVNA prints "ch>", LiteVNA replies '2'
   await sleep(150);
   const bytes = await readAvailable(l, 256, 300);
   if (new TextDecoder().decode(bytes).includes("ch>")) return "nanovna";
@@ -188,7 +201,7 @@ async function attach(l: LinkBase, supplied?: LibreVNA, seq = connectSeq) {
     // The nanoVNA's IF bandwidth lives on the device: adopt what it reports instead of overwriting it.
     if (driver instanceof NanoVNA && driver.ifbw > 0) set({ nanoIfbw: driver.ifbw });
     const boot = info.maxPoints === 0;
-    set({ status: "connected", info, linkKind: l.kind, offerUsb: false, bootloader: boot,
+    set({ status: "connected", stalled: false, info, linkKind: l.kind, offerUsb: false, bootloader: boot,
       ...(boot ? { firmwareOpen: true, firmwareLibre: driver instanceof LibreVNA, firmwareMismatch: false, firmwareOk: null, firmwareDeviceGone: false, firmwareMessage: "" } : {}) });
     log(tr("Connected via {0}: {1}, hw rev {2}, firmware {3}.{4}", l.kind, info.model, info.hardware, info.fwMajor, info.fwMinor));
     if (driver instanceof LibreVNA && driver.protocolMismatchInfo) {
@@ -245,6 +258,7 @@ async function attach(l: LinkBase, supplied?: LibreVNA, seq = connectSeq) {
   } catch (e) {
     if (link !== l) return;
     log(tr("Connection failed: {0}", errMsg(e)), "error");
+    if (e instanceof DeviceStalledError) set({ stalled: true });
     vna = null;
     link = null;
     clearConnectionState();
@@ -708,7 +722,7 @@ export async function startLiveScreen() {
   try {
     await device.liveScreen((px) => { livePixels = px; livePainter?.(px); }, ctl.signal);
   } catch (e) {
-    if (vna === device) log(tr("Live screen: {0}", errMsg(e)), "error");
+    if (vna === device && !handleStall(e)) log(tr("Live screen: {0}", errMsg(e)), "error");
   }
   if (liveAbort === ctl) liveAbort = null;
   if (vna !== device) return;
@@ -909,7 +923,7 @@ export async function sweepOnce() {
     if (device instanceof LiteVNA) await device.enterUsbMode();
     if (vna === device) await sweepCycle();
   } catch (e) {
-    if (vna === device && !(e instanceof AbortError)) {
+    if (vna === device && !(e instanceof AbortError) && !handleStall(e)) {
       if (e instanceof SweepPlanError) log(planErrorText(tr, e), "error");
       else log(tr("Sweep failed: {0}", errMsg(e)), "error");
     }
@@ -934,6 +948,7 @@ export async function startContinuous() {
     catch (e) {
       if (vna !== device || !get().continuous) break;
       if (e instanceof AbortError) continue;
+      if (handleStall(e)) break;
       if (e instanceof SweepPlanError) {
         log(planErrorText(tr, e), "error");
         set({ continuous: false });
@@ -1186,9 +1201,24 @@ export function startMultiCal(ranges: readonly CalRange[], withThru: boolean) {
   multiSession = new MultiCalSession(ranges);
   set({ multiCal: { ranges, withThru, status: {}, errors: {}, check: null, busy: null } });
 }
+/** Bring back the readings of an unfinished calibration after a page reload. */
+export function restoreMultiCal() {
+  const text = readCalDraft();
+  if (!text || get().multiCal) return;
+  const saved = MultiCalSession.restore(text);
+  if (!saved || !saved.session.data.size) { writeCalDraft(null); return; }
+  const { session, withThru } = saved;
+  multiSession = session;
+  const status: MultiCalRun["status"] = {};
+  for (const std of ["open", "short", "load", "thru"] as const) {
+    status[std] = Object.fromEntries(session.ranges.filter((r) => session.has(r.id, std)).map((r) => [r.id, "ok" as const]));
+  }
+  set({ multiCal: { ranges: session.ranges, withThru, status, errors: {}, check: null, busy: null } });
+}
 export function cancelMultiCal() {
   multiAbort?.abort();
   multiSession = null;
+  writeCalDraft(null);
   set({ multiCal: null });
 }
 export const stopMultiCal = () => multiAbort?.abort();
@@ -1196,14 +1226,14 @@ export const stopMultiCal = () => multiAbort?.abort();
 /** Run `fn` with the H to ourselves: sweeping stopped, 100 Hz bandwidth or narrower, then everything restored. */
 async function withRawH(std: MultiStandard, fn: (device: NanoVNA, signal: AbortSignal) => Promise<void>) {
   const device = vna;
-  if (!(device instanceof NanoVNA)) { log(tr("Connect a NanoVNA-H first."), "error"); return; }
+  if (!(device instanceof NanoVNA)) { patchMulti(() => ({ busy: null })); log(tr("Connect a NanoVNA-H first."), "error"); return; }
   const wasRunning = get().continuous;
   const session = multiSession;
   const ctl = new AbortController();
   multiAbort = ctl;
   stop();
   while (vna === device && get().running) await sleep(20);
-  if (vna !== device || multiSession !== session) return;
+  if (vna !== device || multiSession !== session) { patchMulti(() => ({ busy: null })); return; }
   const bw = get().nanoIfbw;
   set({ running: true, progress: 0 });
   if (link instanceof HSimLink) link.dut = std;
@@ -1212,7 +1242,7 @@ async function withRawH(std: MultiStandard, fn: (device: NanoVNA, signal: AbortS
     if (bw > 100) await device.setBandwidth(100);
     await fn(device, ctl.signal);
   } catch (e) {
-    if (!ctl.signal.aborted) log(tr("Calibration sweep failed: {0}", errMsg(e)), "error");
+    if (!handleStall(e) && !ctl.signal.aborted) log(tr("Calibration sweep failed: {0}", errMsg(e)), "error");
   } finally {
     if (multiAbort === ctl) multiAbort = null;
     patchMulti(() => ({ busy: null }));
@@ -1243,6 +1273,7 @@ export async function measureMulti(std: MultiStandard, only?: readonly string[])
       only, signal,
       onRange: (res, done) => {
         if (multiSession !== session) return;
+        if (res.ok) writeCalDraft(session.serialize(get().multiCal!.withThru)); // best effort: storage may be full
         set({ progress: done / total });
         patchMulti((m) => ({
           busy: m.busy && { ...m.busy, done },
@@ -1289,6 +1320,7 @@ export async function saveMultiCal(name: string): Promise<boolean> {
   if (!writeCalSets([...readCalSets(), calSet])) { log(tr("Couldn't save the calibration in this browser (storage full)."), "error"); return false; }
   log(tr("Calibration saved as \"{0}\".", title));
   multiSession = null;
+  writeCalDraft(null);
   set({ multiCal: null });
   await activateCalSet(calSet.id);
   return true;
