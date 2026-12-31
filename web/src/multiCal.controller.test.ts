@@ -44,11 +44,13 @@ describe("many-band calibration on the simulated H", () => {
     expect(link().sent.filter((x) => x.startsWith("bandwidth"))).toEqual(Array(4).fill(["bandwidth 39", "bandwidth 3"]).flat());
     await c.checkMulti("load");
     expect(Object.values(get().multiCal!.check!.worst).every((v) => v < 0.001)).toBe(true);
-    expect(await c.saveMultiCal("Bench")).toBe(true);
+    expect(await c.saveMultiCal({ "band:40m": "Shack 40", "band:2m": "  " })).toEqual(["Shack 40", "2m", "All HF", "100–110 MHz"]);
+    // The first one is in use straight away.
+    expect(get()).toMatchObject({ start: 6950000, stop: 7350000, points: 101, multiCal: null });
 
     // Exact range: its own calibration, not interpolated.
     set({ start: ranges[0].start, stop: ranges[0].stop, points: 101 });
-    expect(get().cal!.name).toBe("Bench · 40m");
+    expect(get().cal!.name).toBe("Shack 40");
     await c.sweepOnce();
     expect(get().calInterp).toBe(false);
     expect(worst(get().data)).toBeLessThan(0.001);
@@ -59,15 +61,35 @@ describe("many-band calibration on the simulated H", () => {
     set({ start: band("70cm").start, stop: band("70cm").stop });
     expect(get().cal).toBeNull();
     set({ start: ranges[1].start, stop: ranges[1].stop });
-    expect(get().cal!.name).toBe("Bench · 2m");
+    expect(get().cal!.name).toBe("2m");
     // Reconnecting keeps the set in use.
     await c.disconnect();
     await c.connectSimulator("nanovna-h");
     expect(get().calSetId).not.toBeNull();
-    expect(get().cal!.name).toBe("Bench · 2m");
+    expect(get().cal!.name).toBe("2m");
     // Choosing a calibration by hand releases the set.
     c.resetCalibration();
     expect(get().calSetId).toBeNull();
+  });
+
+  it("uses, renames and deletes each saved calibration on its own", async () => {
+    const { c, get } = await fresh();
+    const { readCalSets } = await import("./profiles");
+    c.startMultiCal([band("40m"), band("20m")], false);
+    for (const std of ["open", "short", "load"] as const) await c.measureMulti(std);
+    await c.saveMultiCal({ "band:40m": "A", "band:20m": "B" });
+    const id = get().calSetId!;
+    await c.activateSavedCal(id, "band:20m");
+    expect(get()).toMatchObject({ start: band("20m").start, stop: band("20m").stop });
+    expect(get().cal!.name).toBe("B");
+    expect(c.renameSavedCal(id, "band:20m", " Attic ")).toBe(true);
+    expect(get().cal!.name).toBe("Attic");
+    expect(c.renameSavedCal(id, "band:20m", " ")).toBe(false);
+    c.deleteSavedCal(id, "band:20m");
+    expect(get().cal).toBeNull();
+    expect(readCalSets()[0].items.map((i) => i.cal.name)).toEqual(["A"]);
+    c.deleteSavedCal(id, "band:40m");
+    expect(readCalSets()).toEqual([]);
   });
 
   it("retries a short reply and never stores it", async () => {
@@ -80,9 +102,9 @@ describe("many-band calibration on the simulated H", () => {
     await c.measureMulti("short");
     expect(get().multiCal!.status.short).toEqual({ "band:40m": "failed", "band:20m": "ok" });
     await c.measureMulti("load");
-    expect(c.multiCalReady()).toBe(1);
+    expect(c.multiCalComplete().length).toBe(1);
     await c.measureMulti("short", ["band:40m"]);
-    expect(c.multiCalReady()).toBe(2);
+    expect(c.multiCalComplete().length).toBe(2);
   });
 
   it("flags a check made with the wrong connector", async () => {
@@ -128,7 +150,7 @@ describe("many-band calibration on the simulated H", () => {
       expect(ended).toBeLessThan(30000);
       expect(get()).toMatchObject({ stalled: true, status: "disconnected", running: false });
       expect(get().multiCal).toMatchObject({ busy: null, status: { load: { "band:40m": "ok" } } });
-      expect(c.multiCalReady()).toBe(1);
+      expect(c.multiCalComplete().length).toBe(1);
 
       // The same readings come back after a page reload.
       vi.resetModules();
@@ -139,8 +161,8 @@ describe("many-band calibration on the simulated H", () => {
       await run(again.connectSimulator("nanovna-h"), 5000);
       expect(store.get().stalled).toBe(false);
       await run(again.measureMulti("load", ["band:20m", "band:10m"]));
-      expect(again.multiCalReady()).toBe(3);
-      await run(again.saveMultiCal("After restart"));
+      expect(again.multiCalComplete().length).toBe(3);
+      await run(again.saveMultiCal());
       expect(mem.has("webvna.caldraft.v1.nanovna")).toBe(false);
     } finally { vi.useRealTimers(); }
   });

@@ -1290,7 +1290,7 @@ export async function measureMulti(std: MultiStandard, only?: readonly string[])
 export async function checkMulti(std: "open" | "short" | "load") {
   const session = multiSession;
   if (!session || get().multiCal?.busy || (get().running && !get().continuous)) return;
-  const built = session.build("", get().kit);
+  const built = session.build({}, get().kit);
   if (!built.length) return;
   patchMulti(() => ({ busy: { std, checking: true, current: built[0].range.name, done: 0, total: built.length }, check: null }));
   await withRawH(std, async (device, signal) => {
@@ -1306,23 +1306,53 @@ export async function checkMulti(std: "open" | "short" | "load") {
   });
 }
 
-export const multiCalReady = () => multiSession?.complete().length ?? 0;
+export const multiCalComplete = () => multiSession?.complete() ?? [];
 
-/** Save every complete range as one set and use it. */
-export async function saveMultiCal(name: string): Promise<boolean> {
+/**
+ * Save every complete range under its own name (by range id), then sweep the first one, so that the result
+ * is in use at once. Returns the names saved, or null when nothing could be saved.
+ */
+export async function saveMultiCal(names: Readonly<Record<string, string>> = {}): Promise<string[] | null> {
   const session = multiSession;
-  if (!session || get().multiCal?.busy) return false;
+  if (!session || get().multiCal?.busy) return null;
   const created = new Date().toISOString();
-  const title = name.trim() || new Date().toLocaleString();
-  const items = session.build(title, get().kit, created);
-  if (!items.length) return false;
-  const calSet: CalSet = { id: crypto.randomUUID(), name: title, created, power: get().power, items };
-  if (!writeCalSets([...readCalSets(), calSet])) { log(tr("Couldn't save the calibration in this browser (storage full)."), "error"); return false; }
-  log(tr("Calibration saved as \"{0}\".", title));
+  const items = session.build(names, get().kit, created);
+  if (!items.length) return null;
+  const calSet: CalSet = { id: crypto.randomUUID(), name: new Date(created).toLocaleString(), created, power: get().power, items };
+  if (!writeCalSets([...readCalSets(), calSet])) { log(tr("Couldn't save the calibration in this browser (storage full)."), "error"); return null; }
+  const saved = items.map((i) => i.cal.name);
+  log(tr("Calibration saved as \"{0}\".", saved.join(", ")));
   multiSession = null;
   writeCalDraft(null);
   set({ multiCal: null });
-  await activateCalSet(calSet.id);
+  await activateSavedCal(calSet.id, items[0].range.id);
+  return saved;
+}
+
+/** Use one saved calibration: sweep exactly its range. The others in its set take over on their own ranges. */
+export async function activateSavedCal(setId: string, rangeId: string) {
+  const range = readCalSets().find((c) => c.id === setId)?.items.find((i) => i.range.id === rangeId)?.range;
+  if (!range) return;
+  set({ start: range.start, stop: range.stop, points: range.points, sweepMode: "linear", segmentedSweep: false });
+  await activateCalSet(setId);
+  restartIfRunning();
+}
+
+export function renameSavedCal(setId: string, rangeId: string, name: string): boolean {
+  const next = name.trim();
+  if (!next) return false;
+  const ok = writeCalSets(readCalSets().map((c) => c.id !== setId ? c
+    : { ...c, items: c.items.map((i) => (i.range.id === rangeId ? { ...i, cal: { ...i.cal, name: next } } : i)) }));
+  if (ok && get().calSetId === setId) applyCalSet();
+  return ok;
+}
+
+/** Delete one saved calibration, and its set with the last one. */
+export function deleteSavedCal(setId: string, rangeId: string): boolean {
+  const left = readCalSets().find((c) => c.id === setId)?.items.filter((i) => i.range.id !== rangeId) ?? [];
+  if (!left.length) return deleteCalSet(setId);
+  if (!writeCalSets(readCalSets().map((c) => (c.id === setId ? { ...c, items: left } : c)))) return false;
+  if (get().calSetId === setId) applyCalSet();
   return true;
 }
 
@@ -1359,7 +1389,7 @@ function applyCalSet() {
   }
   const { cal } = hit.cal;
   setCalibration({ ...cal, kit: s.kit, enhancedResponse: s.enhancedResponse && !!cal.thru }, true);
-  set({ calSetWide: hit.exact ? null : hit.cal.range.name });
+  set({ calSetWide: hit.exact ? null : cal.name });
 }
 
 useStore.subscribe((s, p) => {

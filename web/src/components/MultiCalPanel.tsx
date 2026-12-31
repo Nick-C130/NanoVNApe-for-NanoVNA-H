@@ -1,16 +1,16 @@
 import { useMemo, useState } from "react";
 import { useStore } from "../store";
 import {
-  cancelMultiCal, checkMulti, deleteCalSet, measureMulti, multiCalReady, saveMultiCal, startMultiCal, stopMultiCal, activateCalSet,
+  cancelMultiCal, checkMulti, deleteSavedCal, measureMulti, renameSavedCal, multiCalComplete, saveMultiCal, startMultiCal, stopMultiCal, activateCalSet, activateSavedCal,
 } from "../controller";
-import { CHECK_LIMIT, customRange, estimateSeconds, PRESET_RANGES, type CalRange, type MultiStandard } from "../lib/multiCal";
+import { CHECK_LIMIT, customRange, estimateSeconds, PRESET_RANGES, rangeLabel, type CalRange, type MultiStandard } from "../lib/multiCal";
 import { readCalSets } from "../profiles";
 import { fmtHz } from "../lib/units";
 import { useT } from "../i18n";
 import { Check, FreqInput, Section } from "./inputs";
 
 const HF = new Set(["160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m"].map((n) => `band:${n}`));
-const label = (r: CalRange) => (r.id.startsWith("custom:") ? `${fmtHz(r.start)}–${fmtHz(r.stop)}` : r.name);
+const label = rangeLabel;
 
 /** NanoVNA-H: calibrate many ranges while fitting each standard once. */
 export function MultiCalPanel() {
@@ -18,16 +18,20 @@ export function MultiCalPanel() {
   const t = useT();
   const run = s.multiCal;
   const connected = s.status === "connected" && !s.bootloader;
+  const [saved, setSaved] = useState<string[] | null>(null);
   return (
     <Section title="Calibrate many bands">
-      {run ? <Run key={run.ranges.map((r) => r.id).join()} connected={connected} /> : <Pick />}
+      {run ? <Run key={run.ranges.map((r) => r.id).join()} connected={connected} onSaved={setSaved} /> : <>
+        {saved && <p className="ok-text" role="status">{t("Saved in this browser: {0}. The sweep is now set to {1}.", saved.join(", "), saved[0])}</p>}
+        <Sets />
+        <Pick onStart={() => setSaved(null)} />
+      </>}
       {!connected && <p className="hint">{t("Connect a NanoVNA-H first.")}</p>}
-      {!run && <Sets />}
     </Section>
   );
 }
 
-function Pick() {
+function Pick({ onStart }: { onStart: () => void }) {
   const t = useT();
   const connected = useStore((s) => s.status === "connected");
   const maxHz = useStore((s) => s.info?.maxHz ?? 2e9);
@@ -65,23 +69,25 @@ function Pick() {
       </div>
       <Check checked={thru} onChange={setThru}>{t("Include THRU (needed for insertion loss and cable tests)")}</Check>
       <div className="row" style={{ marginTop: 6 }}>
-        <button className="primary" disabled={!connected || !chosen.length} onClick={() => startMultiCal(chosen, thru)}>{t("Start: {0} ranges", chosen.length)}</button>
+        <button className="primary" disabled={!connected || !chosen.length} onClick={() => { onStart(); startMultiCal(chosen, thru); }}>{t("Start: {0} ranges", chosen.length)}</button>
         {chosen.length > 0 && <span className="hint">{t("About {0} s per standard", Math.ceil(estimateSeconds(chosen, "open")))}</span>}
       </div>
     </>
   );
 }
 
-function Run({ connected }: { connected: boolean }) {
+function Run({ connected, onSaved }: { connected: boolean; onSaved: (names: string[]) => void }) {
   const t = useT();
   const run = useStore((s) => s.multiCal)!;
-  const [name, setName] = useState("");
+  const [names, setNames] = useState<Record<string, string>>({});
+  const [saveFailed, setSaveFailed] = useState(false);
+  const complete = multiCalComplete();
   const steps: MultiStandard[] = run.withThru ? ["open", "short", "load", "thru"] : ["open", "short", "load"];
   const state = (std: MultiStandard, id: string) => run.status[std]?.[id];
   const failed = (std: MultiStandard) => run.ranges.filter((r) => state(std, r.id) !== "ok").map((r) => r.id);
   const next = steps.find((std) => failed(std).length > 0);
   const busy = run.busy;
-  const ready = multiCalReady();
+  const ready = complete.length;
   const bad = run.check ? run.ranges.filter((r) => (run.check!.worst[r.id] ?? 0) > CHECK_LIMIT) : [];
   const failures = steps.flatMap((std) => run.ranges.filter((r) => state(std, r.id) === "failed").map((r) => ({ std, r })));
   return (
@@ -133,10 +139,17 @@ function Run({ connected }: { connected: boolean }) {
               {run.check && (bad.length
                 ? <p className="hint err-text">{t("{0} check is off for: {1}. Refit the connector and redo those standards.", t(run.check.std.toUpperCase()), bad.map(label).join(", "))}</p>
                 : <p className="hint ok-text">{t("{0} check is good on every range.", t(run.check.std.toUpperCase()))}</p>)}
-              <div className="row" style={{ marginTop: 6 }}>
-                <input type="text" placeholder={t("Name")} aria-label={t("Calibration name")} value={name} onChange={(e) => setName(e.target.value)} style={{ flex: 1 }} />
-                <button className={next ? "" : "primary"} onClick={() => void saveMultiCal(name)}>{ready === run.ranges.length ? t("Save") : t("Save {0} complete ranges", ready)}</button>
-              </div>
+              <h4>{t("Name and save")}</h4>
+              {complete.map((r) => (
+                <div className="row" key={r.id}>
+                  <label title={`${fmtHz(r.start)} – ${fmtHz(r.stop)}`}>{label(r)}</label>
+                  <input type="text" value={names[r.id] ?? label(r)} aria-label={t("Name for {0}", label(r))} style={{ flex: 1, minWidth: 0 }}
+                    onChange={(e) => setNames({ ...names, [r.id]: e.target.value })} />
+                </div>
+              ))}
+              <button className={next ? "" : "primary"} style={{ marginTop: 6 }}
+                onClick={() => void saveMultiCal(names).then((n) => { if (n) onSaved(n); else setSaveFailed(true); })}>{ready === run.ranges.length ? t("Save") : t("Save {0} complete ranges", ready)}</button>
+              {saveFailed && <p className="hint err-text" role="alert">{t("Not saved: this browser's storage is full or blocked. Delete a saved calibration and try again.")}</p>}
             </>
           )}
           <button className="danger" style={{ marginTop: 6 }} onClick={() => cancelMultiCal()}>{t("Discard")}</button>
@@ -152,25 +165,44 @@ function Sets() {
   const power = useStore((s) => s.power);
   const start = useStore((s) => s.start), stop = useStore((s) => s.stop);
   const [tick, setTick] = useState(0);
+  const [editing, setEditing] = useState<{ key: string; name: string } | null>(null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const sets = useMemo(() => readCalSets().reverse(), [active, tick]);
   if (!sets.length) return null;
   return (
-    <>
-      <h4>{t("Saved sets")}</h4>
+    <div className="saved-cals">
+      <h4>{t("Saved calibrations")}</h4>
       {sets.map((c) => (
-        <div key={c.id} style={{ marginBottom: 6 }}>
+        <div key={c.id} style={{ marginBottom: 8 }}>
           <div className="row">
-            <span style={{ flex: 1 }}>{c.name} <span className="hint">{new Date(c.created).toLocaleDateString()}</span></span>
-            <button className={"small" + (active === c.id ? " on" : "")} onClick={() => void activateCalSet(active === c.id ? null : c.id)}>{active === c.id ? t("In use") : t("Use")}</button>
-            <button className="small danger" aria-label={t("Delete {0}", c.name)} onClick={() => { deleteCalSet(c.id); setTick((n) => n + 1); }}>✕</button>
+            <span className="hint" style={{ flex: 1, margin: 0 }}>{c.name}</span>
+            {active === c.id && <button className="small" onClick={() => void activateCalSet(null)}>{t("Stop using")}</button>}
           </div>
-          <p className="hint">{c.items.map(({ range }) => (
-            <span key={range.id} className={active === c.id && range.start === start && range.stop === stop ? "ok-text" : ""}>{label(range)} </span>
-          ))}</p>
+          {c.items.map(({ range, cal }) => {
+            const key = `${c.id}/${range.id}`;
+            const inUse = active === c.id && range.start === start && range.stop === stop;
+            const rename = () => {
+              if (editing?.key !== key) return;
+              setEditing(null);
+              if (renameSavedCal(c.id, range.id, editing.name)) setTick((n) => n + 1);
+            };
+            return (
+              <div className="row" key={range.id}>
+                {editing?.key === key
+                  ? <input type="text" autoFocus value={editing.name} aria-label={t("New name for {0}", cal.name)} style={{ flex: 1, minWidth: 0 }}
+                      onChange={(e) => setEditing({ key, name: e.target.value })} onBlur={rename}
+                      onKeyDown={(e) => { if (e.key === "Enter") rename(); else if (e.key === "Escape") setEditing(null); }} />
+                  : <span style={{ flex: 1, minWidth: 0 }} title={`${fmtHz(range.start)} – ${fmtHz(range.stop)}`}>{cal.name}</span>}
+                <button className={"small" + (inUse ? " on" : "")} aria-label={inUse ? undefined : t("Use {0}", cal.name)} disabled={inUse}
+                  onClick={() => void activateSavedCal(c.id, range.id)}>{inUse ? t("In use") : t("Use")}</button>
+                <button className="small" aria-label={t("Rename {0}", cal.name)} onClick={() => setEditing({ key, name: cal.name })}>✎</button>
+                <button className="small danger" aria-label={t("Delete {0}", cal.name)} onClick={() => { deleteSavedCal(c.id, range.id); setTick((n) => n + 1); }}>✕</button>
+              </div>
+            );
+          })}
           {active === c.id && c.power !== power && <p className="hint warn-text">{t("Output power has changed since this set was measured. Calibrate again for accurate readings.")}</p>}
         </div>
       ))}
-    </>
+    </div>
   );
 }

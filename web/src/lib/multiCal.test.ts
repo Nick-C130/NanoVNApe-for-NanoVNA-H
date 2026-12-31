@@ -33,7 +33,7 @@ describe("MultiCalSession", () => {
     for (const std of ["open", "short", "load"] as const)
       await s.measure(std, async (r, k) => { order.push(`${k}:${r.name}`); return sweepOf(r, GAMMA[k]); });
     expect(order.slice(0, 4)).toEqual(["open:80m", "open:20m", "open:2m", "short:80m"]);
-    const built = s.build("Test", IDEAL_KIT);
+    const built = s.build({}, IDEAL_KIT);
     expect(built).toHaveLength(3);
     const dut: Complex = [0.3, -0.2];
     for (const { range, cal } of built)
