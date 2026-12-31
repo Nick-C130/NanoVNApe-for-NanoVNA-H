@@ -62,6 +62,7 @@
  */
 #define rccEnableAPB1(mask, lp) {                                           \
   RCC->APB1ENR |= (mask);                                                   \
+  (void)RCC->APB1ENR; /* wait until the clock runs */                       \
 }
 
 /**
@@ -100,6 +101,7 @@
  */
 #define rccEnableAPB2(mask, lp) {                                           \
   RCC->APB2ENR |= (mask);                                                   \
+  (void)RCC->APB2ENR; /* wait until the clock runs */                       \
 }
 
 /**
@@ -138,6 +140,7 @@
  */
 #define rccEnableAHB(mask, lp) {                                            \
   RCC->AHBENR |= (mask);                                                    \
+  (void)RCC->AHBENR; /* wait until the clock runs */                        \
 }
 
 /**

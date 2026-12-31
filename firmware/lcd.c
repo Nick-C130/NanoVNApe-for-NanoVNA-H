@@ -64,7 +64,7 @@
 #endif
 
 // LCD display buffer
-pixel_t spi_buffer[SPI_BUFFER_SIZE];
+pixel_t spi_buffer[SPI_BUFFER_SIZE] __attribute__((aligned(4)));   // also used for 32 bit data
 // Default foreground & background colors
 pixel_t foreground_color = 0;
 pixel_t background_color = 0;

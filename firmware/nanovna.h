@@ -93,7 +93,7 @@
 #else
 // NanoVNApe for NanoVNA H: no room for both, so NanoVNApe replaces the stock menus and
 // trace display, and these stock features go to make space (about 96 KB of code fits)
-#define NANOVNAPE_VERSION "0.1.3-sd2"
+#define NANOVNAPE_VERSION "0.1.3-sd3"
 #define __NO_EXPERT__
 #undef __VNA_MEASURE_MODULE__   // the MEASURE menu (NanoVNApe has its own measurements)
 #undef __USE_SMOOTH__
@@ -398,6 +398,7 @@ void send_region(remote_region_t *rd, uint8_t * buf, uint16_t size);
 #define SWEEP_BINARY  0x08
 #define SWEEP_REMOTE  0x40
 #define SWEEP_UI_MODE 0x80
+extern volatile bool shell_direct;
 
 extern  uint8_t sweep_mode;
 extern const char *info_about[];

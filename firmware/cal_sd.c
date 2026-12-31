@@ -25,6 +25,18 @@ static bool sdc_rd(uint32_t sector, void *b, int n)       { return disk_read(0, 
 static bool sdc_wr(uint32_t sector, const void *b, int n) { return disk_write(0, b, sector, n) == RES_OK; }
 static uint32_t sdc_sector(int k) { return SDC_FIRST + k * SDC_SECTORS; }
 
+// The card shares its bus and work area with the display. A USB command such as capture may run in the
+// middle of UI work, so while the card is in use such commands wait, and one already running ends first.
+static uint8_t sdc_lock(void) {
+  uint8_t ui = sweep_mode & SWEEP_UI_MODE;
+  sweep_mode &= ~SWEEP_UI_MODE;
+  while (shell_direct) chThdSleepMilliseconds(1);
+  lcd_bulk_finish();
+  return ui;
+}
+static void sdc_unlock(uint8_t *ui) { sweep_mode |= *ui; }
+#define SDC_GUARD  uint8_t guard __attribute__((cleanup(sdc_unlock))) = sdc_lock()
+
 int sdc_check_mbr(const uint8_t *s) {
   if (s[510] != 0x55 || s[511] != 0xAA) return SDC_BAD_LAYOUT;                // never formatted
   if (!memcmp(s + 54, "FAT", 3) || !memcmp(s + 82, "FAT", 3) || !memcmp(s + 3, "EXFAT", 5) || !memcmp(s + 3, "NTFS", 4))
@@ -51,7 +63,7 @@ static void sdc_mark(int k, bool have, bool thru) {
 
 int sdc_scan(bool (*ok)(int k, uint32_t f0, uint32_t f1)) {
   sdc_have = sdc_thru = 0;
-  lcd_bulk_finish();
+  SDC_GUARD;
   if (disk_initialize(0) != 0) return SDC_NO_CARD;
   if (!sdc_rd(0, SDC_BUF, 1)) return SDC_ERROR;
   int r = sdc_check_mbr(SDC_BUF);
@@ -64,7 +76,7 @@ int sdc_scan(bool (*ok)(int k, uint32_t f0, uint32_t f1)) {
 }
 
 bool sdc_info(int k, sdc_info_t *o) {
-  lcd_bulk_finish();
+  SDC_GUARD;
   if (!(sdc_have >> k & 1) || !sdc_head(k) || SDC_HEAD->magic != PROPERTIES_MAGIC) return false;
   o->f0 = SDC_HEAD->_cal_frequency0;   o->f1 = SDC_HEAD->_cal_frequency1;
   o->points = SDC_HEAD->_sweep_points; o->status = SDC_HEAD->_cal_status;
@@ -94,12 +106,12 @@ static bool sdc_clear(int k) {
 }
 
 int sdc_delete(int k) {
-  lcd_bulk_finish();
+  SDC_GUARD;
   return sdc_clear(k) && sdc_head(k) && SDC_HEAD->magic == 0 ? SDC_OK : SDC_ERROR;
 }
 
 int sdc_save(int k) {
-  lcd_bulk_finish();
+  SDC_GUARD;
   // The card may have been swapped since the last scan: check its layout again before writing
   if (!sdc_rd(0, SDC_BUF, 1) || sdc_check_mbr(SDC_BUF) != SDC_OK || !sdc_head(k)) return SDC_ERROR;
   uint32_t m = SDC_HEAD->magic;                           // something else is stored here: leave it alone
@@ -120,7 +132,7 @@ int sdc_save(int k) {
 }
 
 int sdc_load(int k) {
-  lcd_bulk_finish();
+  SDC_GUARD;
   if (!sdc_verify(k)) { sdc_mark(k, false, false); return SDC_ERROR; }       // current_props not touched
   uint32_t s = sdc_sector(k);
   uint8_t *dst = (uint8_t *)&current_props;
