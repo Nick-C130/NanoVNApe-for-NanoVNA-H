@@ -8,6 +8,7 @@ import { readCalSets } from "../profiles";
 import { fmtHz } from "../lib/units";
 import { useT } from "../i18n";
 import { Check, FreqInput, Section } from "./inputs";
+import { StoreOnH } from "./StoreOnH";
 
 const HF = new Set(["160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m"].map((n) => `band:${n}`));
 const label = rangeLabel;
@@ -165,6 +166,8 @@ function Sets() {
   const power = useStore((s) => s.power);
   const start = useStore((s) => s.start), stop = useStore((s) => s.stop);
   const [tick, setTick] = useState(0);
+  const connected = useStore((s) => s.status === "connected" && !s.bootloader);
+  const [storing, setStoring] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ key: string; name: string } | null>(null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const sets = useMemo(() => readCalSets().reverse(), [active, tick]);
@@ -176,6 +179,7 @@ function Sets() {
         <div key={c.id} style={{ marginBottom: 8 }}>
           <div className="row">
             <span className="hint" style={{ flex: 1, margin: 0 }}>{c.name}</span>
+            {connected && storing !== c.id && <button className="small" onClick={() => setStoring(c.id)}>{t("Store on the H…")}</button>}
             {active === c.id && <button className="small" onClick={() => void activateCalSet(null)}>{t("Stop using")}</button>}
           </div>
           {c.items.map(({ range, cal }) => {
@@ -200,6 +204,7 @@ function Sets() {
               </div>
             );
           })}
+          {connected && storing === c.id && <StoreOnH key={c.items.map((i) => i.range.id + i.cal.name).join()} calSet={c} onClose={() => setStoring(null)} />}
           {active === c.id && c.power !== power && <p className="hint warn-text">{t("Output power has changed since this set was measured. Calibrate again for accurate readings.")}</p>}
         </div>
       ))}

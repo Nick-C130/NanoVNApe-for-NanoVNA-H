@@ -92,6 +92,41 @@ describe("many-band calibration on the simulated H", () => {
     expect(readCalSets()).toEqual([]);
   });
 
+  it("stores calibrations on the H, and never writes over something the user has not seen", async () => {
+    const { c, get, link } = await fresh();
+    c.startMultiCal([band("40m"), band("2m")], false);
+    for (const std of ["open", "short", "load"] as const) await c.measureMulti(std);
+    await c.saveMultiCal();
+    const id = get().calSetId!;
+    const seen = await c.readStoredCals();
+    if (!seen || seen === "unsupported") throw new Error("no list");
+    const before = new Map(link().cals);
+    // Changed behind our back: nothing is sent.
+    link().cals.set(103, { f0: 1, f1: 2, status: 0x161, words: [] });
+    await expect(c.storeOnH(id, [{ rangeId: "band:40m", place: 103 }], seen)).rejects.toThrow(/changed/);
+    link().cals.delete(103);
+    await expect(c.storeOnH(id, [{ rangeId: "band:40m", place: 0 }, { rangeId: "band:2m", place: 0 }], seen)).rejects.toThrow(/same place/);
+    expect(link().cals).toEqual(before);
+    // Stopping halfway leaves the place alone.
+    const ctl = new AbortController();
+    await expect(c.storeOnH(id, [{ rangeId: "band:40m", place: 2 }], seen, { signal: ctl.signal, onProgress: (_, p) => { if (p > 0.5) ctl.abort(); } })).rejects.toThrow();
+    expect(link().cals).toEqual(before);
+    const now = await c.storeOnH(id, [{ rangeId: "band:40m", place: 103 }, { rangeId: "band:2m", place: 2 }], seen);
+    expect(now!.places.find((p) => p.id === 103)).toMatchObject({ start: 6950000, stop: 7350000, used: true });
+    expect(now!.places.find((p) => p.id === 2)).toMatchObject({ start: band("2m").start, used: true });
+    expect(link().cals.get(1)).toEqual(before.get(1));
+    expect(link().cals.get(103)!.words).toHaveLength(808);
+    expect(link().sent.some((x) => /^save/.test(x))).toBe(false);
+    expect(get().running).toBe(false);
+    // A failed write can empty the place, and the message must not claim otherwise.
+    link().failWrite = true;
+    await expect(c.storeOnH(id, [{ rangeId: "band:2m", place: 1 }], now!)).rejects.toThrow(/may now be empty/);
+    const after = await c.readStoredCals();
+    expect(after && after !== "unsupported" && after.places.find((p) => p.id === 1)!.used).toBe(false);
+    link().noXcal = true;
+    expect(await c.readStoredCals()).toBe("unsupported");
+  });
+
   it("retries a short reply and never stores it", async () => {
     const { c, get, link } = await fresh();
     c.startMultiCal([band("40m"), band("20m")], false);
