@@ -8,6 +8,7 @@ Sizes are bytes of `build/H.bin`, arm-none-eabi-gcc 13.2.1.
 | V0.1.3 as released | 95,120 | 3,184 |
 | V0.1.3, same features, new flags (before `-fno-tree-loop-optimize`) | 85,208 | 13,096 |
 | V0.1.3-sd1: delete fix, exact-match dots, SD calibrations | 90,168 | 8,136 |
+| V0.1.3-sd2: sd1 and the USB lockup fix | 90,208 | 8,096 |
 
 No feature was removed.
 
