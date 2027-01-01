@@ -117,7 +117,7 @@ function startPages(d: Uint8Array): Set<number> {
   const out = new Set<number>();
   if (!updateModeReachable(d)) return out;
   const [core, early] = startCalls(d);
-  for (const [at, n] of [[core, 32], [early, EARLY_INIT_BYTES]]) for (let p = at >> 11; p <= (at + n - 1) >> 11; p++) out.add(p);
+  for (const [at, n] of [[(u32(d, 4) & ~1) - BASE, 64], [core, 32], [early, EARLY_INIT_BYTES]]) for (let p = at >> 11; p <= (at + n - 1) >> 11; p++) out.add(p);
   out.delete(0);
   return out;
 }
