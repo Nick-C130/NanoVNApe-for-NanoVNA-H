@@ -14,7 +14,8 @@ _Static_assert(sizeof(properties_t) <= SDC_SECTORS * 512, "calibration does not 
 _Static_assert(offsetof(properties_t, _cal_status) < 510, "header fields must be in the first sector");
 _Static_assert(sizeof(spi_buffer) >= 512, "work area too small");
 
-uint32_t sdc_have, sdc_thru;
+uint64_t sdc_have, sdc_thru;
+static bool sdc_ours;                     // the card was prepared here: nothing else can be in the gap
 uint8_t sdc_why;
 
 #define SDC_BUF   ((uint8_t *)spi_buffer)
@@ -57,6 +58,7 @@ int sdc_check_mbr(const uint8_t *s) {
   if (!memcmp(s + 54, "FAT", 3) || !memcmp(s + 82, "FAT", 3) || !memcmp(s + 3, "EXFAT", 5) || !memcmp(s + 3, "NTFS", 4))
     return SDC_BAD_LAYOUT;                                                    // a volume with no partition table
   bool any = false;
+  sdc_ours = s[447] == 0xFF && s[448] == 0xFF && s[449] == 0xFF && s[454] == 0 && s[455] == SDC_PART >> 8 && !s[456] && !s[457];
   for (const uint8_t *e = s + 446; e < s + 510; e += 16) {
     if (e[0] & 0x7F) return SDC_BAD_LAYOUT;                                   // not a partition table
     if (e[4] == 0) continue;
@@ -72,7 +74,7 @@ int sdc_check_mbr(const uint8_t *s) {
 static bool sdc_head(int k) { return sdc_rd(sdc_sector(k), SDC_BUF, 1); }
 
 static void sdc_mark(int k, bool have, bool thru) {
-  uint32_t b = 1u << k;
+  uint64_t b = 1ull << k;
   sdc_have = have ? sdc_have | b : sdc_have & ~b;
   sdc_thru = have && thru ? sdc_thru | b : sdc_thru & ~b;
 }
@@ -154,8 +156,9 @@ int sdc_save(int k) {
   SDC_GUARD(SDO_SAVE);
   // The card may have been swapped since the last scan: check its layout again before writing
   if (!sdc_rd(0, SDC_BUF, 1) || sdc_check_mbr(SDC_BUF) != SDC_OK || !sdc_head(k)) return SDC_ERROR;
-  uint32_t m = SDC_HEAD->magic;                           // something else is stored here: leave it alone
-  if (m != 0 && m != 0xFFFFFFFF && m != PROPERTIES_MAGIC) return SDC_BAD_LAYOUT;
+  uint32_t m = SDC_HEAD->magic;                           // something else is stored here: leave it alone,
+  // unless it is what was on the card before it was prepared (a place added since)
+  if (!sdc_ours && m != 0 && m != 0xFFFFFFFF && m != PROPERTIES_MAGIC) return SDC_BAD_LAYOUT;
   current_props.magic = PROPERTIES_MAGIC;
   current_props.checksum = props_checksum(&current_props);
   const uint8_t *src = (const uint8_t *)&current_props;

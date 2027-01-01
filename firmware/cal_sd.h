@@ -11,7 +11,7 @@
 
 #define SDC_FIRST     1024        // first sector used; cards made by any current tool start at 2048 or later
 #define SDC_SECTORS   9           // sectors per calibration: sizeof(properties_t) rounded up
-#define SDC_COUNT     32          // places: 15 bands, All HF, Cable and 15 custom ranges
+#define SDC_COUNT     35          // places: 15 bands, All HF, Cable, 15 custom ranges, 3 more bands. Never move one: cards in use rely on it
 #define SDC_PART      8192        // where the partition starts on a card prepared here: 4 MB
 #define SDC_END       (SDC_FIRST + SDC_COUNT * SDC_SECTORS)
 
@@ -19,7 +19,7 @@ enum { SDC_OK = 0, SDC_NO_CARD, SDC_BAD_LAYOUT, SDC_ERROR };
 
 typedef struct { uint32_t f0, f1; uint16_t points, status; } sdc_info_t;   // status 0 = empty
 
-extern uint32_t sdc_have, sdc_thru;       // bit per place: valid calibration, and with THRU
+extern uint64_t sdc_have, sdc_thru;       // bit per place: valid calibration, and with THRU
 
 // Find the card, check it and read what it holds. ok: is this range right for place k?
 int  sdc_scan(bool (*ok)(int k, uint32_t f0, uint32_t f1));

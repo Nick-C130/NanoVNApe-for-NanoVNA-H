@@ -343,7 +343,7 @@ static void sui_draw_home(void) {
 //------------------------------------------------------------------------------
 // Band presets (Hz). US amateur allocations; 60 m covers the channel block.
 //------------------------------------------------------------------------------
-typedef struct { char name[6]; freq_t lo, hi; } sui_band_t;
+typedef struct { char name[7]; freq_t lo, hi; } sui_band_t;
 static void sui_measure_band(const sui_band_t *b, bool with_cal);
 static void sui_start_cal(int band);
 static const sui_band_t sui_bands[] = {
@@ -355,18 +355,27 @@ static const sui_band_t sui_bands[] = {
   {"6m",      50000000,   54000000}, {"2m",   144000000,  148000000},
   {"1.25m",  222000000,  225000000}, {"70cm", 420000000,  450000000},
   {"23cm",  1240000000, 1300000000},
+#ifdef SUI_H    // Australia, band edges from the ACMA. Added at the end: a band's number gives its place on the card
+  {"Marine", 156000000,  162050000}, {"UHF CB", 476412500, 477412500},
+  {"915",    915000000,  928000000},
+#endif
 };
 #define SUI_BAND_COUNT   ((int)ARRAY_COUNT(sui_bands))
 #define SUI_CUSTOM       SUI_BAND_COUNT          // last grid cell
 #ifdef SUI_H
-#define SUI_GRID_Y       90
+// The bands in the order of the cells, by frequency
+static const uint8_t sui_cells[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 12, 13, 16, 17, 14};
+_Static_assert(ARRAY_COUNT(sui_cells) == ARRAY_COUNT(sui_bands), "a cell for every band");
+#define SUI_CELL_BAND(i) sui_cells[i]
+#define SUI_GRID_Y       79
 #define SUI_GRID_X       4
 #define SUI_CELL_W       75
-#define SUI_CELL_H       35
+#define SUI_CELL_H       31
 #define SUI_GAP          4
-#define SUI_GAP_Y        2
-#define SUI_CELL_SUB     23              // y of the range line in a cell
+#define SUI_GAP_Y        1
+#define SUI_CELL_SUB     20              // y of the range line in a cell
 #else
+#define SUI_CELL_BAND(i) (i)
 #define SUI_GRID_Y       130             // below the All HF row
 #define SUI_GRID_X       10
 #define SUI_CELL_W       110
@@ -376,7 +385,7 @@ static const sui_band_t sui_bands[] = {
 #define SUI_CELL_SUB     27
 #endif
 
-// Band grid items: 0 = back, 1..15 = bands, 16 = custom
+// Band grid items: 0 = back, then the cells with the bands, last custom
 static void sui_band_rect(int i, sui_rect_t *r) {
   r->x = SUI_GRID_X + (i & 3) * (SUI_CELL_W + SUI_GAP);
   r->y = SUI_GRID_Y + (i >> 2) * (SUI_CELL_H + SUI_GAP_Y);
@@ -407,9 +416,11 @@ static void sui_band_sweep(const sui_band_t *b, freq_t *start, freq_t *stop) {
 #else
 typedef struct { uint32_t f0, f1; uint16_t points, status; } sdc_info_t;
 #endif
-#define SUI_SD_HF     SUI_BAND_COUNT           // places on the card: the bands, All HF, Cable, custom ranges
-#define SUI_SD_CABLE  (SUI_BAND_COUNT + 1)
-#define SUI_SD_CUST   (SUI_BAND_COUNT + 2)
+// Places on the card: bands 0-14, All HF, Cable, 15 custom ranges, then the bands from 15 on
+#define SUI_SD_HF     15
+#define SUI_SD_CABLE  16
+#define SUI_SD_CUST   17
+#define SUI_SD_MORE   32
 #define XCAL_SD       100                      // the USB command's id of the card's first place
 static uint16_t   sui_pin = NO_SAVE_SLOT;      // loaded by hand (RAM only: lost at power-off)
 static sdc_info_t sui_pin_info;
@@ -439,12 +450,15 @@ static bool sui_cal_info(uint16_t id, sdc_info_t *o) {
 
 #ifdef __SD_RAW_CAL__
 static uint8_t sui_sd_state = SDC_NO_CARD;
-static int sui_sd_band(int k) { return k < SUI_BAND_COUNT ? k : k == SUI_SD_HF ? SUI_BAND_HF : k == SUI_SD_CABLE ? SUI_BAND_CABLE : -1; }
+static int sui_sd_band(int k) {
+  return k < SUI_SD_HF ? k : k == SUI_SD_HF ? SUI_BAND_HF : k == SUI_SD_CABLE ? SUI_BAND_CABLE : k < SUI_SD_MORE ? -1 : k - SUI_SD_MORE + SUI_SD_HF;
+}
 
 // A band's place counts only while it holds that band's own sweep
 static bool sui_sd_ok(int k, uint32_t f0, uint32_t f1) {
-  if (k >= SUI_SD_CUST) return true;
-  freq_t lo, hi; sui_sweep_range(sui_sd_band(k), &lo, &hi);
+  int band = sui_sd_band(k);
+  if (band == -1) return true;
+  freq_t lo, hi; sui_sweep_range(band, &lo, &hi);
   return f0 == lo && f1 == hi;
 }
 static const char *sui_sd_text(void) {
@@ -462,10 +476,10 @@ static void sui_sd_scan(void) { sui_sd_state = sdc_scan(sui_sd_ok); }
 // Place for a band or range: its own, or for a custom range the one holding it.
 // spare: failing that, the first empty custom place. -1 when there is none
 static int sui_sd_place(int band, bool spare) {
-  if (band != -1) return band >= 0 ? band : band == SUI_BAND_HF ? SUI_SD_HF : SUI_SD_CABLE;
+  if (band != -1) return band >= SUI_SD_HF ? band - SUI_SD_HF + SUI_SD_MORE : band >= 0 ? band : band == SUI_BAND_HF ? SUI_SD_HF : SUI_SD_CABLE;
   freq_t lo, hi; sui_sweep_range(-1, &lo, &hi);
   int empty = -1;
-  for (int k = SDC_COUNT - 1; k >= SUI_SD_CUST; k--) {
+  for (int k = SUI_SD_MORE - 1; k >= SUI_SD_CUST; k--) {
     sdc_info_t f;
     if (!(sdc_have >> k & 1)) empty = k;
     else if (sdc_info(k, &f) && f.f0 == lo && f.f1 == hi) return k;
@@ -500,7 +514,7 @@ static int sui_find(int band, bool thru, bool wide) {
   for (int i = 0; i < SAVEAREA_MAX; i++)
     if (sui_cal_info(i, &f) && sui_covers(&f, lo, hi, need, false) && f.f1 - f.f0 < span) { best = i; span = f.f1 - f.f0; }
 #ifdef __SD_RAW_CAL__
-  for (k = SUI_SD_HF; k < SDC_COUNT; k++)  // a band's own calibration never covers another band
+  for (k = SUI_SD_HF; k < SUI_SD_MORE; k++)  // a band's own calibration never covers another band
     if (sui_cal_info(SDC_ID(k), &f) && sui_covers(&f, lo, hi, need, false) && f.f1 - f.f0 < span) { best = SDC_ID(k); span = f.f1 - f.f0; }
 #endif
   return best;
@@ -535,22 +549,26 @@ static void sui_use_cal(bool thru) {
   else if (id == -1) cal_status &= ~CALSTAT_APPLY;
 }
 
-static void sui_draw_band(int i, bool pressed) {
+static void sui_draw_band(int i, bool pressed) {   // i: the cell
   sui_rect_t r; sui_band_rect(i, &r);
   bool focused = (i + 1 == sui_focus);
   pixel_t fill = pressed ? SUI_BORDER : SUI_PANEL;
   sui_frame(&r, fill, focused ? SUI_ACCENT : SUI_BORDER, focused ? 2 : 1);
   char buf[16];
   if (i == SUI_CUSTOM) {
-    sui_text(r.x + SUI_T(8, 6), r.y + SUI_T(3, 2), "Custom", SUI_TEXT, fill, 2);
+    sui_text(r.x + SUI_T(8, 6), r.y + SUI_T(3, 1), "Custom", SUI_TEXT, fill, 2);
     sui_text(r.x + SUI_T(8, 6), r.y + SUI_CELL_SUB, SUI_T("enter range", "range"), SUI_MUTED, fill, 1);
     return;
   }
-  const sui_band_t *b = &sui_bands[i];
+  int band = SUI_CELL_BAND(i);
+  const sui_band_t *b = &sui_bands[band];
   int x = r.x + (LCD_WIDTH == 320 ? 6 : 8);
-  sui_text(x, r.y + (LCD_WIDTH == 320 ? 2 : 3), b->name, SUI_TEXT, fill, 2);
-  if (sui_find(i, sui_purpose == P_IL, false) != -1)   // this band itself is calibrated
-    sui_fill(x + sui_text_width(b->name, 2) + (LCD_WIDTH == 320 ? 4 : 5), r.y + (LCD_WIDTH == 320 ? 9 : 11), 6, 6, SUI_GREEN);
+  sui_text(x, r.y + (LCD_WIDTH == 320 ? 1 : 3), b->name, SUI_TEXT, fill, 2);
+  if (sui_find(band, sui_purpose == P_IL, false) != -1) {   // this band itself is calibrated
+    int w = sui_text_width(b->name, 2);
+    if (w > SUI_CELL_W - 18) sui_fill(r.x + r.w - 11, r.y + SUI_CELL_SUB + 2, 6, 6, SUI_GREEN);   // no room after a long name
+    else sui_fill(x + w + (LCD_WIDTH == 320 ? 4 : 5), r.y + (LCD_WIDTH == 320 ? 8 : 11), 6, 6, SUI_GREEN);
+  }
   uint32_t lo = b->lo / 1000, hi = b->hi / 1000;   // kHz
   if (hi < 100000)
     plot_printf(buf, sizeof buf, "%d.%02d-%d.%02d", (int)(lo/1000), (int)(lo%1000/10), (int)(hi/1000), (int)(hi%1000/10));
@@ -562,7 +580,7 @@ static void sui_draw_band(int i, bool pressed) {
 #define SUI_HF_ITEM     (SUI_CUSTOM + 2)          // "All HF" row above the band cells
 #define SUI_SAVED_ITEM  (SUI_CUSTOM + 3)          // "Saved" button on the Calibrate grid
 #ifdef SUI_H
-static const sui_rect_t sui_hf_rect = {4, 56, 312, 31};
+static const sui_rect_t sui_hf_rect = {4, 54, 312, 23};
 #else
 static const sui_rect_t sui_hf_rect = {10, 84, 460, 40};
 #endif
@@ -2433,9 +2451,9 @@ static void sui_delete_slot(int id) {
 static void sui_cal_label(char *buf, int len, uint16_t id) {
 #ifdef __SD_RAW_CAL__
   if (IS_SDC_ID(id)) {
-    int k = id & 0xFF;
-    if (k >= SUI_SD_CUST) plot_printf(buf, len, "SD custom %d", k - SUI_SD_CUST + 1);
-    else plot_printf(buf, len, "SD %s", k < SUI_BAND_COUNT ? sui_bands[k].name : k == SUI_SD_HF ? "All HF" : "Cable");
+    int k = id & 0xFF, band = sui_sd_band(k);
+    if (band == -1) plot_printf(buf, len, "SD custom %d", k - SUI_SD_CUST + 1);
+    else plot_printf(buf, len, "SD %s", band >= 0 ? sui_bands[band].name : k == SUI_SD_HF ? "All HF" : "Cable");
     return;
   }
 #endif
@@ -2498,7 +2516,7 @@ static void sui_draw_slot_cell(int id, bool pressed) { sui_draw_cal_cell(id, id,
 #define SUI_SD_PAGE 6
 #define SUI_SD_ITEM (SAVEAREA_MAX + 1)          // "SD card" button on the slot list
 static uint8_t sui_sd_page, sui_sd_back;       // back: the screen the list was opened from
-static int sui_sd_total(void) { int n = 0; for (uint32_t m = sdc_have; m; m &= m - 1) n++; return n; }
+static int sui_sd_total(void) { int n = 0; for (uint64_t m = sdc_have; m; m &= m - 1) n++; return n; }
 
 // n-th calibration on the card, -1 past the last
 static int sui_sd_nth(int n) {
@@ -3261,7 +3279,7 @@ static void sui_activate(int item) {
       }
       if (item - 1 == SUI_CUSTOM) { sui_kp_start(); break; }   // START, then STOP, then sui_keypad_done
 
-      sui_band = item - 1;
+      sui_band = SUI_CELL_BAND(item - 1);
       if (sui_for_cal)                 { sui_cal_for = P_ANT; sui_start_cal(sui_band); }
       else if (sui_purpose != P_ANT)   sui_open_measure();
       else if (sui_find(sui_band, false, false) == -1) sui_goto(SUI_WARN);
