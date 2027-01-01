@@ -2,11 +2,11 @@ import { describe, expect, it } from "vitest";
 import { C, type Complex } from "./complex";
 import type { CalData } from "./calibration";
 import { IDEAL_KIT } from "./calibration";
-import { encodeCal, parsePlaces, placesFor, suggestPlaces } from "./hcal";
+import { encodeCal, parsePlaces, placeName, placesFor, suggestPlaces } from "./hcal";
 import { ALL_HF, bandRange, CABLE, customRange, H_BANDS } from "./multiCal";
 
 const band = (n: string) => bandRange(H_BANDS.find((b) => b.name === n)!);
-const lines = (used: number[]) => ["sd 0", ...[...Array(5).keys(), ...Array.from({ length: 32 }, (_, i) => 100 + i)]
+const lines = (used: number[], card = 32) => ["sd 0", ...[...Array(5).keys(), ...Array.from({ length: card }, (_, i) => 100 + i)]
   .map((id) => (used.includes(id) ? `${id} 6950000 7350000 101 353` : `${id} 0 0 0 0`))];
 
 describe("places on the H", () => {
@@ -27,6 +27,17 @@ describe("places on the H", () => {
     expect(ids(ALL_HF)[0]).toBe(115);
     expect(ids(CABLE)[0]).toBe(116);
     expect(ids(customRange(1e6, 2e6))).toEqual([...Array.from({ length: 15 }, (_, i) => 117 + i), 0, 1, 2, 3, 4]);
+  });
+
+  it("gives the bands added in sd7 their own place, or a custom one on firmware without them", () => {
+    const edges = (["Marine", "UHF CB", "915"]).map(band);
+    // As the H computes them; it only accepts an exact match.
+    expect(edges.map((r) => [r.start, r.stop])).toEqual([[154991667, 163058333], [476245834, 477579166], [912833334, 930166666]]);
+    const sd7 = parsePlaces(lines([], 35))!, sd6 = parsePlaces(lines([]))!;
+    expect(edges.map((r) => placesFor(r, sd7).map((p) => p.id))).toEqual([132, 133, 134].map((id) => [id, 0, 1, 2, 3, 4]));
+    expect(placesFor(edges[0], sd6).map((p) => p.id)).toEqual(placesFor(customRange(1e6, 2e6), sd6).map((p) => p.id));
+    expect(placesFor(customRange(1e6, 2e6), sd7).at(-6)!.id).toBe(131);
+    expect([100, 114, 115, 117, 131, 132, 134].map(placeName)).toEqual(["SD 160m", "SD 23cm", "SD All HF", "SD custom 1", "SD custom 15", "SD Marine", "SD 915"]);
   });
 
   it("never suggests replacing something", () => {

@@ -6,10 +6,10 @@ import { ALL_HF, CABLE, H_BANDS, H_POINTS, type CalRange } from "./multiCal";
 
 export const FLASH_SLOTS = 5;
 const SD = 100;
-const SD_HF = SD + H_BANDS.length;
+const SD_HF = 115;
 const SD_CABLE = SD_HF + 1;
 const SD_CUSTOM = SD_CABLE + 1;
-const SD_END = SD + 32;
+const SD_CUSTOM_END = 132;
 const STATUS_APPLY = 1 << 8, STATUS_ET = 1 << 7;
 
 export interface HPlace { id: number; start: number; stop: number; points: number; thru: boolean; used: boolean }
@@ -30,7 +30,8 @@ export function parsePlaces(lines: string[]): HPlaces | null {
 }
 
 export const placeName = (id: number) =>
-  id < SD ? `Slot ${id}` : id < SD_HF ? `SD ${H_BANDS[id - SD].name}` : id === SD_HF ? "SD All HF" : id === SD_CABLE ? "SD Cable" : `SD custom ${id - SD_CUSTOM + 1}`;
+  id < SD ? `Slot ${id}` : id === SD_HF ? "SD All HF" : id === SD_CABLE ? "SD Cable"
+    : id >= SD_CUSTOM && id < SD_CUSTOM_END ? `SD custom ${id - SD_CUSTOM + 1}` : `SD ${H_BANDS.find((b) => b.place === id)?.name ?? id}`;
 
 /** What a place holds, named like the app's own ranges where it matches one. */
 export function placeContent(p: HPlace): string {
@@ -39,9 +40,10 @@ export function placeContent(p: HPlace): string {
 
 /** Places on the H where it will find this range again: its own on the card (or the custom ones), then the slots. */
 export function placesFor(range: CalRange, list: HPlaces): HPlace[] {
-  const band = H_BANDS.findIndex((b) => `band:${b.name}` === range.id);
-  const own = band >= 0 ? SD + band : range.id === ALL_HF.id ? SD_HF : range.id === CABLE.id ? SD_CABLE : null;
-  const card = list.places.filter((p) => (own != null ? p.id === own : p.id >= SD_CUSTOM && p.id < SD_END));
+  const band = H_BANDS.find((b) => `band:${b.name}` === range.id);
+  // Firmware that doesn't know a band doesn't list its place: there it is a custom range.
+  const own = band ? (band.place < SD_CUSTOM_END || list.places.some((p) => p.id === band.place) ? band.place : null) : range.id === ALL_HF.id ? SD_HF : range.id === CABLE.id ? SD_CABLE : null;
+  const card = list.places.filter((p) => (own != null ? p.id === own : p.id >= SD_CUSTOM && p.id < SD_CUSTOM_END));
   return [...card, ...list.places.filter((p) => p.id < SD)];
 }
 
