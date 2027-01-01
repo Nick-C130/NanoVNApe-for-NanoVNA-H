@@ -236,6 +236,27 @@ describe("many-band calibration on the simulated H", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("says which command the H stopped at while storing, and what was stored before", async () => {
+    const { c, get, link } = await fresh();
+    c.startMultiCal([band("40m"), band("2m")], false);
+    for (const std of ["open", "short", "load"] as const) await c.measureMulti(std);
+    await c.saveMultiCal();
+    const seen = await c.readStoredCals();
+    if (!seen || seen === "unsupported") throw new Error("no list");
+    const id = get().calSetId!;
+    vi.useFakeTimers();
+    try {
+      let n = 0;
+      link().stallOn = { test: (cmd: string) => /^xcal 57 /.test(cmd) && ++n === 2 } as RegExp;
+      const p = expect(c.storeOnH(id, [{ rangeId: "band:40m", place: 103 }, { rangeId: "band:2m", place: 2 }], seen)).rejects.toThrow(/stopped answering/);
+      await vi.advanceTimersByTimeAsync(30000);
+      await p;
+    } finally { vi.useRealTimers(); }
+    expect(get()).toMatchObject({ stalled: true, status: "disconnected", running: false });
+    expect(get().stalledAt).toMatch(/^xcal 57: \d+ bytes, then no reply for \d+\.\d s; 2m to Slot 2, 1 of 2 stored before$/);
+    expect(get().log.some((l) => l.msg.includes(get().stalledAt))).toBe(true);
+  });
+
   it("leaves continuous sweeping when the H locks up", async () => {
     vi.useFakeTimers();
     try {
