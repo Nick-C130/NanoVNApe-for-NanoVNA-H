@@ -10,6 +10,7 @@ Sizes are bytes of `build/H.bin`, arm-none-eabi-gcc 13.2.1.
 | V0.1.3-sd1: delete fix, exact-match dots, SD calibrations | 90,168 | 8,136 |
 | V0.1.3-sd2: sd1 and the USB lockup fix | 90,208 | 8,096 |
 | V0.1.3-sd3: start-up fix, larger interrupt stack | 90,252 | 8,052 |
+| V0.1.3-sd4: calibrations over USB, faster Smith chart | 91,256 | 7,048 |
 
 No feature was removed.
 

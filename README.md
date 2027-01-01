@@ -1,11 +1,14 @@
 # NanoVNApe-for-NanoVNA-H
-> **This fork: test build V0.1.3-sd3.** Deleting a calibration works, a band is green only when that exact
+> **This fork: test build V0.1.3-sd4.** Deleting a calibration works, a band is green only when that exact
 > range is calibrated, and calibrations save to the microSD card (see [SDCARD.md](firmware/SDCARD.md)).
-> USB no longer stops answering after a badly timed interrupt. Source is in [firmware](firmware), sizes in
-> [SIZE.md](firmware/SIZE.md). Tested on a simulator, not yet on hardware.
+> New in sd4: the web UI can store its calibrations on the H over USB (see [XCAL.md](firmware/XCAL.md)), and the
+> Smith chart draws much faster. Source is in [firmware](firmware), sizes in [SIZE.md](firmware/SIZE.md).
+> sd4 is tested on a simulator, not yet on hardware.
 >
-> Flash [the test build](<V0.1.3-sd3/NanoVNApe for NanoVNA H V0.1.3-sd3.bin>) (SHA-256 `898cd7dffd58d6c368588eeede393806ab634c3bbb796b46f6323413fccf4e9b`).
-> To go back, flash [V0.1.3](<V0.1.3/NanoVNApe for NanoVNA H V0.1.3.bin>).
+> Flash [sd4](<V0.1.3-sd4/NanoVNApe for NanoVNA H V0.1.3-sd4.bin>) (SHA-256 `7b2b7473117c523e27e4b22eae8bee3344d2ff55cf903c58b141a63dd9c5b4af`).
+> To go back, flash [sd3](<V0.1.3-sd3/NanoVNApe for NanoVNA H V0.1.3-sd3.bin>), which starts on a real H and passed USB tests there
+> (SHA-256 `898cd7dffd58d6c368588eeede393806ab634c3bbb796b46f6323413fccf4e9b`),
+> or [V0.1.3](<V0.1.3/NanoVNApe for NanoVNA H V0.1.3.bin>).
 >
 > **Do not flash sd1 or sd2** if you still have them: sd1 does not start on a real H (black screen), and sd2 has the same fault.
 
