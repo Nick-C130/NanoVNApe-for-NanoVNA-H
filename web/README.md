@@ -1,6 +1,7 @@
 > **Modified copy.** This is [hugen79/WebVNA](https://github.com/hugen79/WebVNA) v1.3.0 (commit `87a149c`, MIT) with
 > additions for the NanoVNA-H, written by Claude: many-band calibration, automatic calibration selection per band, the
-> band ranges NanoVNApe uses, the H's live screen, and a NanoVNA-H simulator. The new texts are in English only.
+> band ranges NanoVNApe uses, the H's live screen, one-button firmware updates from this fork's builds
+> (`firmware-builds.json`, Chrome or Edge only), and a NanoVNA-H simulator. The new texts are in English only.
 > It runs on your own computer: with Node.js 20.19+ or 22.12+, run `npm ci --ignore-scripts && npm run dev` in this
 > folder, then open http://localhost:5173 in Chrome, Edge or Firefox 151+.
 

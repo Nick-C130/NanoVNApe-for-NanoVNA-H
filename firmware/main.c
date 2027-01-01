@@ -2982,6 +2982,9 @@ static const VNAShellCommand commands[] =
 #endif
     {"cal"         , cmd_cal         , CMD_WAIT_MUTEX},
     {"save"        , cmd_save        , CMD_RUN_IN_LOAD},
+#ifdef __SD_RAW_CAL__
+    {"xcal"        , ui_simple_xcal  , CMD_WAIT_MUTEX|CMD_BREAK_SWEEP},
+#endif
     {"recall"      , cmd_recall      , CMD_WAIT_MUTEX|CMD_BREAK_SWEEP|CMD_RUN_IN_UI|CMD_RUN_IN_LOAD},
     {"trace"       , cmd_trace       , CMD_RUN_IN_LOAD},
     {"marker"      , cmd_marker      , CMD_RUN_IN_LOAD},

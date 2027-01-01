@@ -129,6 +129,8 @@ export interface State {
   flashing: boolean;
   flashProgress: number;
   dfuOpen: boolean;
+  /** The NanoVNA-H update dialog. */
+  updateOpen: boolean;
   aboutOpen: boolean;
   ecalOpen: boolean;
   info: DeviceInfo | null;
@@ -252,7 +254,7 @@ const defaultMarkers = (): Marker[] =>
 
 export const initialState: State = {
   lang: "en", langAuto: true, lastFamily: null, activeFamily: null, familySettings: {},
-  status: "disconnected", linkKind: "", offerUsb: false, bootloader: false, firmwareOpen: false, firmwareLibre: false, firmwareMismatch: false, firmwareOk: null, firmwareDeviceGone: false, firmwareMessage: "", flashing: false, flashProgress: 0, dfuOpen: false, aboutOpen: false, ecalOpen: false, info: null, serial: "", vbat: null, simDut: "antenna", simFile: null,
+  status: "disconnected", linkKind: "", offerUsb: false, bootloader: false, firmwareOpen: false, firmwareLibre: false, firmwareMismatch: false, firmwareOk: null, firmwareDeviceGone: false, firmwareMessage: "", flashing: false, flashProgress: 0, dfuOpen: false, updateOpen: false, aboutOpen: false, ecalOpen: false, info: null, serial: "", vbat: null, simDut: "antenna", simFile: null,
   start: 10e6, stop: 900e6, points: 201, sweepMode: "linear", cwFreq: 435e6, startContinuous: false, segmentedSweep: false, segments: [], dataPlan: [], swAverage: 1, ifAverage: 1, nanoIfbw: 1000, libreIfbw: 1000, librePower: -10, libreTemperature: null, powerHf: 3, powerLf: 1, power: 255, channelsMode: 0, deviceCal: false,
   running: false, continuous: false, progress: 0, sweepCount: 0, lastSweepMs: 0, raw: [], data: [], frozen: false,
   calWork: { freqs: null, meas: {}, thru11: null }, cal: null, terms: null, calInterp: false, stalled: false, liveScreen: null, hStored: null, calSetsRev: 0, multiCal: null, calSetId: null, calSetWide: null, calEnabled: true, kit: IDEAL_KIT, enhancedResponse: false, correction: NO_CORRECTION,

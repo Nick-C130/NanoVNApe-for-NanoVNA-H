@@ -1,0 +1,43 @@
+{
+  "builds": [
+    {
+      "version": "0.1.3-sd4",
+      "file": "V0.1.3-sd4/NanoVNApe for NanoVNA H V0.1.3-sd4.bin",
+      "size": 91256,
+      "sha256": "7b2b7473117c523e27e4b22eae8bee3344d2ff55cf903c58b141a63dd9c5b4af",
+      "date": "2027-01-01",
+      "test": true,
+      "notes": "The web UI can store calibrations on the H, and the Smith chart draws much faster. Not yet tried on a real H."
+    },
+    {
+      "version": "0.1.3-sd3",
+      "file": "V0.1.3-sd3/NanoVNApe for NanoVNA H V0.1.3-sd3.bin",
+      "size": 90252,
+      "sha256": "898cd7dffd58d6c368588eeede393806ab634c3bbb796b46f6323413fccf4e9b",
+      "date": "2026-12-31",
+      "test": true,
+      "notes": "Fixes the USB lock-up. Deleting a calibration works, and calibrations save to the microSD card as raw data, not files. Starts and passes USB tests on a real H. Saving to the card and deleting are not yet tested on one."
+    },
+    {
+      "version": "0.1.3",
+      "file": "V0.1.3/NanoVNApe for NanoVNA H V0.1.3.bin",
+      "size": 95120,
+      "sha256": "ef2f16385f3bd25e010b6e54f579c058143528052b0201587f39dd7536904ac2",
+      "date": "2026-12-30",
+      "test": false,
+      "notes": "The last release. Can lock up after many quick scans over USB."
+    }
+  ],
+  "withdrawn": [
+    {
+      "version": "0.1.3-sd1",
+      "sha256": "4ab3f6cd1965efd00c252f79fc34cb891299ec9d3fed99f6b9ca2a68e13132e5",
+      "reason": "Does not start on a real H (black screen)."
+    },
+    {
+      "version": "0.1.3-sd2",
+      "sha256": "a20e8295f1708e60018dfdfb26272b80532dbab62c2428a45b8648010316bcf4",
+      "reason": "Has the same start-up fault as sd1."
+    }
+  ]
+}

@@ -170,6 +170,7 @@ export class NanoVNA {
       if (isDipStick(firmwareText)) model = `${model} (DipStick)`;
       this.info = {
         variant: 0, protocol: 0, hardware: 0, fwMajor, fwMinor, model,
+        build: /NanoVNApe V(\S+)/.exec(banner)?.[1],
         // The H4 is rated to 1.5 GHz and usually still sweeps to 2 GHz, so allow hand entry up to 2 GHz
         // but keep the "Full range" preset at the rated 1.5 GHz.
         maxPoints, minHz: MIN_HZ, maxHz: 2e9, sweepMaxHz: 1.5e9,
@@ -323,6 +324,20 @@ export class NanoVNA {
     ];
     await this.exclusive(async () => {
       for (const [k, v] of fields) await this.cmd(`time ${k} ${v}`, 3000);
+    });
+  }
+
+  /**
+   * Restart into update mode (the STM32's DFU bootloader), a different USB device. True once this one is gone;
+   * false when it stayed, or when its firmware only restarted.
+   */
+  enterUpdateMode(): Promise<boolean> {
+    return this.exclusive(async () => {
+      this.link.flush();
+      await this.sendLine("reset dfu");
+      const end = Date.now() + 5000;
+      while (!this.link.closed && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+      return this.link.closed;
     });
   }
 

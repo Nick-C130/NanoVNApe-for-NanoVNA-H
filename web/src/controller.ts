@@ -21,6 +21,8 @@ import { si } from "./lib/units";
 import { useStore, get, log, set, TRACE_COLORS, collectSettings, applySettings, activateFamily, setChartLayout, currentSweepPlan, maxPointsPerPass, normalPointLimit, segmentPlan, defaultSegment, type MemorySlot, type MultiCalRun } from "./store";
 import { checkError, findCal, MultiCalSession, type CalRange, type MultiStandard } from "./lib/multiCal";
 import { HSimLink } from "./lib/hsim";
+import { SimBootloader } from "./lib/dfusim";
+import { FALLBACK_URL, H_CODE_SIZE, H_FLASH_SIZE } from "./lib/hfirmware";
 import { tr } from "./i18n";
 import { placeName, type HPlaces } from "./lib/hcal";
 import { familyForModel, readProfiles, writeProfiles, readActiveProfile, writeActiveProfile, readActiveCalSet, readCalSets, writeActiveCalSet, writeCalSets, readCalDraft, writeCalDraft, type CalSet } from "./profiles";
@@ -343,7 +345,7 @@ export async function connectUsb(dev?: USBDevice, filters: USBDeviceFilter[] = v
     set({ status: "connecting" });
     if (isDfuDevice(d)) {
       // A DFU bootloader device isn't a CDC serial port — route to the firmware updater.
-      set({ status: "disconnected", dfuOpen: true });
+      set({ status: "disconnected", updateOpen: true });
       log(tr("This is an STM32 DFU (bootloader) device. Use the firmware updater to flash firmware."), "error");
       return false;
     }
@@ -416,7 +418,58 @@ export async function connect() {
   else log(tr("Web Serial and WebUSB aren't available in this browser. The simulator still works."), "error");
 }
 
-export async function connectSimulator(mode: "forward" | "two-port" | "nanovna-h" = "forward") {
+/** The simulated H while it is in update mode. */
+let simBoot: SimBootloader | null = null;
+
+/** The H in update mode, if this browser may already use it. */
+export async function findUpdateDevice(): Promise<USBDevice | null> {
+  if (simBoot) return simBoot as unknown as USBDevice;
+  if (!hasWebUsb()) return null;
+  return (await navigator.usb.getDevices()).find(isDfuDevice) ?? null;
+}
+
+/** Let the user pick the H in update mode. Needs a click. Null when nothing was picked. */
+export async function pickUpdateDevice(): Promise<USBDevice | null> {
+  try { return await navigator.usb.requestDevice({ filters: [{ vendorId: 0x0483, productId: 0xdf11 }] }); }
+  catch (e) { if ((e as Error)?.name === "NotFoundError") return null; throw e; }
+}
+
+/** Restart the connected H into update mode. False when it has to be done with the jog switch. */
+export async function enterUpdateMode(): Promise<boolean> {
+  const device = vna, l = link;
+  if (!(device instanceof NanoVNA) || !l || (get().running && !get().continuous)) return false;
+  if (l instanceof HSimLink) {
+    const flash = new Uint8Array(H_FLASH_SIZE).fill(0xff);
+    flash.set(new Uint8Array(await (await fetch(FALLBACK_URL)).arrayBuffer()));
+    for (let i = H_CODE_SIZE; i < H_FLASH_SIZE; i++) flash[i] = (i * 7) & 255;
+    simBoot = new SimBootloader(flash);
+    simBoot.busyMs = 20;
+  }
+  // Not stop(): that would queue a "resume" behind the restart.
+  set({ continuous: false });
+  abort?.abort();
+  multiAbort?.abort();
+  liveAbort?.abort();
+  try {
+    const left = await device.enterUpdateMode();
+    resumeAfterReconnect = false;
+    return left;
+  } catch (e) {
+    if (l.closed) return true;
+    simBoot = null;
+    if (!handleStall(e)) log(errMsg(e), "error");
+    return false;
+  }
+}
+
+/** Switch the simulated H off and on: it then runs what was written to it. */
+export async function restartSimulatedH(build: string) {
+  simBoot = null;
+  await connectSimulator("nanovna-h", build);
+}
+export const isSimulatedUpdate = () => simBoot !== null;
+
+export async function connectSimulator(mode: "forward" | "two-port" | "nanovna-h" = "forward", build = "0.1.3") {
   if (!beginConnect()) return;
   try {
     await disconnect();
@@ -429,6 +482,7 @@ export async function connectSimulator(mode: "forward" | "two-port" | "nanovna-h
       return;
     }
     const m = mode === "nanovna-h" ? new HSimLink() : new MockLink();
+    if (m instanceof HSimLink) m.build = build;
     m.dut = get().simDut;
     m.file = get().simFile;
     await attach(m, undefined, seq);

@@ -90,3 +90,18 @@ describe("controller sweep plans", () => {
     set({ segments: [] });
   });
 });
+
+describe("updating the NanoVNA-H", () => {
+  it("restarts the connected H into update mode, and back with the new build", async () => {
+    const { store, controller } = await fresh();
+    await controller.connectSimulator("nanovna-h");
+    expect(store.get().info?.build).toBe("0.1.3");
+    vi.stubGlobal("fetch", async () => new Response(new Uint8Array(95120)));
+    try { expect(await controller.enterUpdateMode()).toBe(true); } finally { vi.unstubAllGlobals(); }
+    expect(store.get().status).toBe("disconnected");
+    expect(await controller.findUpdateDevice()).not.toBeNull();
+    await controller.restartSimulatedH("0.1.3-sd3");
+    expect(store.get().info?.build).toBe("0.1.3-sd3");
+    expect(controller.isSimulatedUpdate()).toBe(false);
+  });
+});

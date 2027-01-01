@@ -33,6 +33,8 @@ src/lib/            NO DOM, NO React, NO i18n — runs in Node (vitest)
   litevna.ts        LiteVNA / NanoVNA V2 driver: init, registers, segmented sweeps, screenshot
   nanovna.ts        nanoVNA-H/H4 text protocol (`ch> ` prompt): sweep, IF bandwidth, records
   dfu.ts, flash.ts  STM32 DFU over WebUSB; LiteVNA firmware image handling
+  hfirmware.ts      NanoVNApe builds for the H (../firmware-builds.json), checks, safe write order; dfusim.ts simulates
+                    the bootloader. Never offer a withdrawn build; never write 0x08018000-0x0801FFFF in an update
   librecal.ts       LibreCAL electronic calibration over WebUSB
   mock.ts           MockLink simulator with the same byte protocol; DUTs: antenna, filter, crystal,
                     cable, rlc, open/short/load/thru/isolation
