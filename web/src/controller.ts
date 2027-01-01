@@ -47,7 +47,7 @@ let closing: Promise<void> | null = null;
 
 function clearConnectionState() {
   const flashing = get().firmwareOpen ? get().flashing : false;
-  set({ status: "disconnected", info: null, linkKind: "", serial: "", vbat: null, running: false, continuous: false, bootloader: false, flashing, dataPlan: [], liveScreen: null });
+  set({ status: "disconnected", info: null, linkKind: "", serial: "", vbat: null, running: false, continuous: false, bootloader: false, flashing, dataPlan: [], liveScreen: null, hStored: null });
 }
 
 function connectionLost(l: LinkBase) {
@@ -255,6 +255,7 @@ async function attach(l: LinkBase, supplied?: LibreVNA, seq = connectSeq) {
       const status = await driver.readStatus().catch(() => null);
       if (status && link === l) set({ libreTemperature: status.temperature });
     } else if (link === l) await readVbat(true);
+    if (link === l && driver instanceof NanoVNA) await refreshStored(driver);
     // "Run continuously after connecting": start the sweep as soon as the link and the
     // family's settings are up (never for a bootloader or a protocol mismatch; those
     // returned above).
@@ -788,6 +789,7 @@ export async function startLiveScreen() {
     if (vna === device && nanoIfbw) set({ nanoIfbw });
   } catch { /* shown value stays */ }
   await device.setPower({ hf: get().power }).catch((e) => log(errMsg(e), "error"));
+  await refreshStored(device); // it may have been calibrated on its own screen
   if (vna !== device) return;
   set({ liveScreen: null, running: false });
   if (wasRunning) void startContinuous();
@@ -1364,6 +1366,20 @@ export async function checkMulti(std: "open" | "short" | "load") {
 
 export const multiCalComplete = () => multiSession?.complete() ?? [];
 
+function storeCalSets(sets: CalSet[]): boolean {
+  if (!writeCalSets(sets)) return false;
+  set((s) => ({ calSetsRev: s.calSetsRev + 1 }));
+  return true;
+}
+
+/** Note what the device has stored, for the marks on the band buttons. */
+async function refreshStored(device: NanoVNA) {
+  try {
+    const list = (await device.storedCals()) ?? "unsupported";
+    if (vna === device) set({ hStored: list });
+  } catch { if (vna === device) set({ hStored: null }); }
+}
+
 /**
  * Save every complete range under its own name (by range id), then sweep the first one, so that the result
  * is in use at once. Returns the names saved, or null when nothing could be saved.
@@ -1375,7 +1391,7 @@ export async function saveMultiCal(names: Readonly<Record<string, string>> = {})
   const items = session.build(names, get().kit, created);
   if (!items.length) return null;
   const calSet: CalSet = { id: crypto.randomUUID(), name: new Date(created).toLocaleString(), created, power: get().power, items };
-  if (!writeCalSets([...readCalSets(), calSet])) { log(tr("Couldn't save the calibration in this browser (storage full)."), "error"); return null; }
+  if (!storeCalSets([...readCalSets(), calSet])) { log(tr("Couldn't save the calibration in this browser (storage full)."), "error"); return null; }
   const saved = items.map((i) => i.cal.name);
   log(tr("Calibration saved as \"{0}\".", saved.join(", ")));
   multiSession = null;
@@ -1383,6 +1399,29 @@ export async function saveMultiCal(names: Readonly<Record<string, string>> = {})
   set({ multiCal: null });
   await activateSavedCal(calSet.id, items[0].range.id);
   return saved;
+}
+
+/** The saved calibration made for exactly this sweep: the set in use first, then the newest. */
+export function savedCalFor(start: number, stop: number): { setId: string; rangeId: string } | null {
+  const active = get().calSetId;
+  const sets = readCalSets().reverse().sort((a, b) => Number(b.id === active) - Number(a.id === active));
+  for (const c of sets) {
+    const item = c.items.find((i) => i.range.start === start && i.range.stop === stop);
+    if (item) return { setId: c.id, rangeId: item.range.id };
+  }
+  return null;
+}
+
+/** True when `cal` was measured over exactly this range. */
+export const calIsFor = (cal: CalData | null, r: CalRange) => !!cal && cal.freqs[0] === r.start && cal.freqs.at(-1) === r.stop;
+
+/** Sweep a band, with its own saved calibration when there is one. */
+export async function sweepRange(r: CalRange) {
+  const saved = savedCalFor(r.start, r.stop);
+  // A calibration measured by hand for exactly this band stays in use.
+  if (saved && (get().calSetId || !calIsFor(get().cal, r))) return activateSavedCal(saved.setId, saved.rangeId);
+  set({ start: r.start, stop: r.stop, points: r.points, sweepMode: "linear" });
+  restartIfRunning();
 }
 
 /** Use one saved calibration: sweep exactly its range. The others in its set take over on their own ranges. */
@@ -1397,7 +1436,7 @@ export async function activateSavedCal(setId: string, rangeId: string) {
 export function renameSavedCal(setId: string, rangeId: string, name: string): boolean {
   const next = name.trim();
   if (!next) return false;
-  const ok = writeCalSets(readCalSets().map((c) => c.id !== setId ? c
+  const ok = storeCalSets(readCalSets().map((c) => c.id !== setId ? c
     : { ...c, items: c.items.map((i) => (i.range.id === rangeId ? { ...i, cal: { ...i.cal, name: next } } : i)) }));
   if (ok && get().calSetId === setId) applyCalSet();
   return ok;
@@ -1407,7 +1446,7 @@ export function renameSavedCal(setId: string, rangeId: string, name: string): bo
 export function deleteSavedCal(setId: string, rangeId: string): boolean {
   const left = readCalSets().find((c) => c.id === setId)?.items.filter((i) => i.range.id !== rangeId) ?? [];
   if (!left.length) return deleteCalSet(setId);
-  if (!writeCalSets(readCalSets().map((c) => (c.id === setId ? { ...c, items: left } : c)))) return false;
+  if (!storeCalSets(readCalSets().map((c) => (c.id === setId ? { ...c, items: left } : c)))) return false;
   if (get().calSetId === setId) applyCalSet();
   return true;
 }
@@ -1433,7 +1472,9 @@ async function withIdleH<T>(fn: (device: NanoVNA) => Promise<T>): Promise<T | nu
 
 /** What the H has stored: "unsupported" for firmware without the command. */
 export async function readStoredCals(): Promise<HPlaces | "unsupported" | null> {
-  return withIdleH(async (device) => (await device.storedCals()) ?? "unsupported");
+  const list = await withIdleH(async (device) => (await device.storedCals()) ?? "unsupported");
+  if (list) set({ hStored: list });
+  return list;
 }
 
 /**
@@ -1456,6 +1497,7 @@ export async function storeOnH(setId: string, choice: { rangeId: string; place: 
     for (const { rangeId, place, item } of items) {
       await device.sendCal(item.cal, place, calSet.power, { signal: o.signal, onProgress: (p) => o.onProgress?.(rangeId, p) });
       list = await device.storedCals();
+      if (vna === device) set({ hStored: list });
       const now = list?.places.find((p) => p.id === place);
       if (!now?.used || now.start !== item.range.start || now.stop !== item.range.stop || now.thru !== !!item.cal.thru) {
         throw new Error(tr("The H did not store \"{0}\" correctly.", item.cal.name));
@@ -1475,7 +1517,7 @@ export async function activateCalSet(id: string | null) {
 }
 
 export function deleteCalSet(id: string): boolean {
-  if (!writeCalSets(readCalSets().filter((c) => c.id !== id))) return false;
+  if (!storeCalSets(readCalSets().filter((c) => c.id !== id))) return false;
   if (get().calSetId === id) void activateCalSet(null);
   return true;
 }
@@ -1492,6 +1534,16 @@ function applyCalSet() {
     stop = Math.max(...s.segments.map((x) => x.stop));
   } else if (s.sweepMode === "cw") start = stop = s.cwFreq;
   const hit = findCal(calSet.items, start, stop);
+  if (!hit?.exact) {
+    // Another saved set may hold exactly this range. That beats a wider calibration, or none.
+    const other = savedCalFor(start, stop);
+    if (other) {
+      writeActiveCalSet(other.setId);
+      set({ calSetId: other.setId });
+      applyCalSet();
+      return;
+    }
+  }
   if (!hit) {
     setCalibration(null, true);
     set({ calSetWide: null });

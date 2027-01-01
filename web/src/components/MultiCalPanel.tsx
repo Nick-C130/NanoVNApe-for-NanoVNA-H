@@ -8,6 +8,7 @@ import { readCalSets } from "../profiles";
 import { fmtHz } from "../lib/units";
 import { useT } from "../i18n";
 import { Check, FreqInput, Section } from "./inputs";
+import { RangeButtons } from "./RangeButtons";
 import { StoreOnH } from "./StoreOnH";
 
 const HF = new Set(["160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m"].map((n) => `band:${n}`));
@@ -52,12 +53,7 @@ function Pick({ onStart }: { onStart: () => void }) {
   return (
     <>
       <p className="hint">{t("Pick the ranges, then fit each standard once. Every range is swept before the next standard.")}</p>
-      <div className="grid3">
-        {all.map((r) => (
-          <button key={r.id} className={"small" + (picked.has(r.id) ? " on" : "")} aria-pressed={picked.has(r.id)}
-            title={`${fmtHz(r.start)} – ${fmtHz(r.stop)}`} onClick={() => toggle(r.id)}>{label(r)}</button>
-        ))}
-      </div>
+      <RangeButtons ranges={all} isOn={(r) => picked.has(r.id)} onPick={(r) => toggle(r.id)} toggle />
       <div className="row" style={{ marginTop: 6 }}>
         <button className="small" onClick={() => setPicked(new Set([...picked, ...HF]))}>{t("All HF bands")}</button>
         <button className="small" onClick={() => setPicked(new Set(all.map((r) => r.id)))}>{t("Everything")}</button>
@@ -165,12 +161,12 @@ function Sets() {
   const active = useStore((s) => s.calSetId);
   const power = useStore((s) => s.power);
   const start = useStore((s) => s.start), stop = useStore((s) => s.stop);
-  const [tick, setTick] = useState(0);
+  const rev = useStore((s) => s.calSetsRev);
   const connected = useStore((s) => s.status === "connected" && !s.bootloader);
   const [storing, setStoring] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ key: string; name: string } | null>(null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const sets = useMemo(() => readCalSets().reverse(), [active, tick]);
+  const sets = useMemo(() => readCalSets().reverse(), [rev]);
   if (!sets.length) return null;
   return (
     <div className="saved-cals">
@@ -188,7 +184,7 @@ function Sets() {
             const rename = () => {
               if (editing?.key !== key) return;
               setEditing(null);
-              if (renameSavedCal(c.id, range.id, editing.name)) setTick((n) => n + 1);
+              renameSavedCal(c.id, range.id, editing.name);
             };
             return (
               <div className="row" key={range.id}>
@@ -200,7 +196,7 @@ function Sets() {
                 <button className={"small" + (inUse ? " on" : "")} aria-label={inUse ? undefined : t("Use {0}", cal.name)} disabled={inUse}
                   onClick={() => void activateSavedCal(c.id, range.id)}>{inUse ? t("In use") : t("Use")}</button>
                 <button className="small" aria-label={t("Rename {0}", cal.name)} onClick={() => setEditing({ key, name: cal.name })}>✎</button>
-                <button className="small danger" aria-label={t("Delete {0}", cal.name)} onClick={() => { deleteSavedCal(c.id, range.id); setTick((n) => n + 1); }}>✕</button>
+                <button className="small danger" aria-label={t("Delete {0}", cal.name)} onClick={() => deleteSavedCal(c.id, range.id)}>✕</button>
               </div>
             );
           })}

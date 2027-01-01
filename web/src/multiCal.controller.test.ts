@@ -127,6 +127,40 @@ describe("many-band calibration on the simulated H", () => {
     expect(await c.readStoredCals()).toBe("unsupported");
   });
 
+  it("uses a band's own calibration from any saved set, and knows what the H has", async () => {
+    const { c, get, set, link } = await fresh();
+    const { storedFor } = await import("./lib/hcal");
+    const make = async (r: ReturnType<typeof band>) => {
+      c.startMultiCal([r], false);
+      for (const std of ["open", "short", "load"] as const) await c.measureMulti(std);
+      await c.saveMultiCal();
+      return get().calSetId;
+    };
+    const hf = await make(HF), m40 = await make(band("40m"));
+    expect(c.savedCalFor(band("20m").start, band("20m").stop)).toBeNull(); // All HF covers it, but is not its own
+    await c.sweepRange(HF);
+    expect(get().calSetId).toBe(hf);
+    // Typing in the range works like the button: exact in another set beats the wider one in use.
+    set({ start: band("40m").start, stop: band("40m").stop });
+    expect(get()).toMatchObject({ calSetId: m40, calSetWide: null });
+    expect(get().cal!.name).toBe("40m");
+    await c.activateCalSet(null);
+    await c.sweepRange(band("40m"));
+    expect(get().cal!.name).toBe("40m");
+
+    const list = get().hStored;
+    if (!list || list === "unsupported") throw new Error("not read on connecting");
+    expect(storedFor(band("40m"), list).map((p) => p.id)).toEqual([1]);
+    expect(storedFor(band("80m"), list)).toEqual([]);
+    await c.storeOnH(m40!, [{ rangeId: "band:40m", place: 103 }], list);
+    expect(storedFor(band("40m"), get().hStored as typeof list).map((p) => p.id)).toEqual([103, 1]);
+    link().noXcal = true;
+    await c.readStoredCals();
+    expect(get().hStored).toBe("unsupported");
+    await c.disconnect();
+    expect(get().hStored).toBeNull();
+  });
+
   it("retries a short reply and never stores it", async () => {
     const { c, get, link } = await fresh();
     c.startMultiCal([band("40m"), band("20m")], false);
