@@ -3,10 +3,11 @@ import { useStore, log, set } from "../store";
 import { connectSerial, download, enterUpdateMode, findUpdateDevice, hasWebUsb, isSimulatedUpdate, isSimulator, pickUpdateDevice, reconnectKnown, restartSimulatedH } from "../controller";
 import { disconnectDfu, openDfu, testWriting, updateH, UpdateError, type UpdateStage } from "../lib/dfu";
 import { FALLBACK, fetchBuild, identifyFlash, loadBuilds, parseBuildList, type Build, type BuildList } from "../lib/hfirmware";
+import { steadySleep } from "../lib/steadyTimer";
 import { useT } from "../i18n";
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const sleep = steadySleep;
 /** Windows needs a moment to set up the H's other USB device. */
 const FIND_MS = 12000;
 /** Writes in the write test: about one update's worth. */
@@ -256,7 +257,7 @@ function Dialog() {
     body = <>
       <p>{step.stage === "test" ? t("Testing writes on an unused spot…") : step.stage === "backup" ? t("Backing up the H…") : step.stage === "write" ? t("Writing NanoVNApe {0}…", chosen?.version ?? "") : t("Checking…")}</p>
       <div className="firmware-progress"><div className="firmware-progress-fill" style={{ width: `${pct}%` }} /><span className="firmware-progress-text">{pct}%</span></div>
-      <p className="hint err-text">{t("Don't unplug the H, switch it off or close this page. Keep this tab in front.")}</p>
+      <p className="hint err-text">{t("Don't unplug the H, switch it off or close this page. Keep this tab in front if you can.")}</p>
       {note && <p className="hint">{note}</p>}
     </>;
   } else if (step.at === "tested") {

@@ -2,6 +2,7 @@
 // The nanoVNA-H / nanoVNA-H4 enter their STM32 system bootloader, which enumerates as a
 // DFU-class USB device (VID 0x0483) — a completely separate device from the CDC serial one.
 import { H_CODE_SIZE, H_FLASH_SIZE, H_PAGE, padToPages, samePage, startWhole, updateModeReachable, writeOrder } from "./hfirmware";
+import { steadySleep } from "./steadyTimer";
 
 export interface DfuBlock { address: number; data: Uint8Array }
 export interface DfuTarget { altSetting: number; name: string; blocks: DfuBlock[] }
@@ -38,7 +39,8 @@ export function isDfuDevice(dev: USBDevice): boolean {
   return dev.vendorId === 0x0483 && dev.productId === 0xdf11;
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+// An update must not stall because the user looks at another tab.
+const sleep = steadySleep;
 
 const DFU_STATE = { appIdle: 0, dfuIdle: 2, dnloadSync: 3, dnbusy: 4, dnloadIdle: 5, manifestSync: 6, manifest: 7, manifestWaitReset: 8, dfuError: 10 } as const;
 
