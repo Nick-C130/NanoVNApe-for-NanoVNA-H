@@ -27,12 +27,25 @@ bool sdc_info(int k, sdc_info_t *o);      // false: empty, or the card can't be 
 int  sdc_save(int k);                     // current_props -> card, then read back and checked
 int  sdc_load(int k);                     // card -> current_props, only after a full check
 int  sdc_delete(int k);
+void sdc_boot(void);
+extern uint16_t sdc_last;                 // operation and step that never ended before the H was switched off, or 0
 
 // Lay out a refused card so that it can be used: EVERYTHING ON IT IS LOST. A card that is fine is left alone
 int  sdc_prepare(void);
 // Why the last card was SDC_BAD_LAYOUT
 enum { SDC_WHY_TABLE, SDC_WHY_GPT, SDC_WHY_ROOM };
 extern uint8_t sdc_why;
-uint32_t disk_sectors(void);              // lcd.c
+
+// sd_raw.c, the card itself. Everything between sd_start and sd_end has one time limit
+enum { SDE_NONE, SDE_BUS, SDE_BUSY, SDE_CMD, SDE_NODATA, SDE_CRC, SDE_WRITE, SDE_TIME, SDE_VERIFY };
+enum { SDO_SCAN = 1, SDO_INFO, SDO_DELETE, SDO_SAVE, SDO_LOAD, SDO_PREPARE };
+extern uint8_t sdc_err;                   // why the last operation failed, 0 when it did not
+void sd_start(uint8_t op);
+void sd_end(void);
+bool sd_init(void);
+bool sd_read(uint32_t sector, void *b, int n);
+bool sd_write(uint32_t sector, const void *b, int n);
+uint32_t sd_sectors(void);
+void lcd_spi_restart(void);               // lcd.c
 
 int  sdc_check_mbr(const uint8_t *s);     // SDC_OK when the gap before the first partition is free

@@ -93,7 +93,7 @@
 #else
 // NanoVNApe for NanoVNA H: no room for both, so NanoVNApe replaces the stock menus and
 // trace display, and these stock features go to make space (about 96 KB of code fits)
-#define NANOVNAPE_VERSION "0.1.3-sd5"
+#define NANOVNAPE_VERSION "0.1.3-sd6"
 #define __NO_EXPERT__
 #undef __VNA_MEASURE_MODULE__   // the MEASURE menu (NanoVNApe has its own measurements)
 #undef __USE_SMOOTH__
@@ -1338,8 +1338,7 @@ void     lcd_set_flip(bool flip);
 
 void testLog(void);        // debug log
 #elif defined(__SD_RAW_CAL__)
-#include "../FatFs/ff.h"          // types only
-#include "../FatFs/diskio.h"
+void sdc_boot(void);
 #endif
 
 /*

@@ -22,28 +22,34 @@ uint8_t sdc_why;
 #define SDC_WHOLE (sizeof(properties_t) / 512)            // whole sectors
 #define SDC_TAIL  (sizeof(properties_t) % 512)            // bytes in the last one
 
-// Transfers carry a checksum: a damaged one is tried again
-static bool sdc_rd(uint32_t sector, void *b, int n) {
-  for (int i = 0; i < 3; i++) if (disk_read(0, b, sector, n) == RES_OK) return true;
-  return false;
-}
-static bool sdc_wr(uint32_t sector, const void *b, int n) {
-  for (int i = 0; i < 3; i++) if (disk_write(0, b, sector, n) == RES_OK) return true;
-  return false;
-}
+#define sdc_rd sd_read
+#define sdc_wr sd_write
 static uint32_t sdc_sector(int k) { return SDC_FIRST + k * SDC_SECTORS; }
 
 // The card shares its bus and work area with the display. A USB command such as capture may run in the
 // middle of UI work, so while the card is in use such commands wait, and one already running ends first.
-static uint8_t sdc_lock(void) {
+static uint8_t sdc_lock(uint8_t op) {
   uint8_t ui = sweep_mode & SWEEP_UI_MODE;
   sweep_mode &= ~SWEEP_UI_MODE;
-  while (shell_direct) chThdSleepMilliseconds(1);
+  // A command whose reader is gone never ends: it can't be using the display either, so don't wait for ever
+  for (int i = 0; shell_direct && i < 1000; i++) chThdSleepMilliseconds(1);
   lcd_bulk_finish();
+  sd_start(op);
   return ui;
 }
-static void sdc_unlock(uint8_t *ui) { sweep_mode |= *ui; }
-#define SDC_GUARD  uint8_t guard __attribute__((cleanup(sdc_unlock))) = sdc_lock()
+static void sdc_unlock(uint8_t *ui) { sd_end(); sweep_mode |= *ui; }
+#define SDC_GUARD(op)  uint8_t guard __attribute__((cleanup(sdc_unlock))) = sdc_lock(op)
+
+uint16_t sdc_last;
+
+// At power-on: an operation that never ended, and a first hello to the card, which may disturb the display's bus without it
+void sdc_boot(void) {
+  uint32_t v = get_backup_data32(3);
+  if (v >> 24 == 0x5D) sdc_last = v;
+  sd_start(0);
+  sd_init();
+  sd_end();
+}
 
 int sdc_check_mbr(const uint8_t *s) {
   sdc_why = SDC_WHY_TABLE;
@@ -73,8 +79,8 @@ static void sdc_mark(int k, bool have, bool thru) {
 
 int sdc_scan(bool (*ok)(int k, uint32_t f0, uint32_t f1)) {
   sdc_have = sdc_thru = 0;
-  SDC_GUARD;
-  if (disk_initialize(0) != 0) return SDC_NO_CARD;
+  SDC_GUARD(SDO_SCAN);
+  if (!sd_init()) return SDC_NO_CARD;
   if (!sdc_rd(0, SDC_BUF, 1)) return SDC_ERROR;
   int r = sdc_check_mbr(SDC_BUF);
   for (int k = 0; r == SDC_OK && k < SDC_COUNT; k++) {
@@ -86,7 +92,7 @@ int sdc_scan(bool (*ok)(int k, uint32_t f0, uint32_t f1)) {
 }
 
 bool sdc_info(int k, sdc_info_t *o) {
-  SDC_GUARD;
+  SDC_GUARD(SDO_INFO);
   if (!(sdc_have >> k & 1) || !sdc_head(k) || SDC_HEAD->magic != PROPERTIES_MAGIC) return false;
   o->f0 = SDC_HEAD->_cal_frequency0;   o->f1 = SDC_HEAD->_cal_frequency1;
   o->points = SDC_HEAD->_sweep_points; o->status = SDC_HEAD->_cal_status;
@@ -116,16 +122,16 @@ static bool sdc_clear(int k) {
 }
 
 int sdc_delete(int k) {
-  SDC_GUARD;
+  SDC_GUARD(SDO_DELETE);
   return sdc_clear(k) && sdc_head(k) && SDC_HEAD->magic == 0 ? SDC_OK : SDC_ERROR;
 }
 
 int sdc_prepare(void) {
-  SDC_GUARD;
-  if (disk_initialize(0) != 0) return SDC_NO_CARD;
+  SDC_GUARD(SDO_PREPARE);
+  if (!sd_init()) return SDC_NO_CARD;
   if (!sdc_rd(0, SDC_BUF, 1)) return SDC_ERROR;
   if (sdc_check_mbr(SDC_BUF) == SDC_OK) return SDC_OK;     // swapped for a good card since the question was asked
-  uint32_t n = disk_sectors();
+  uint32_t n = sd_sectors();
   if (n < 2 * SDC_PART) return SDC_ERROR;
   memset(SDC_BUF, 0, 512);
   // The old GPT header and file system must not be found again; the places must read as empty
@@ -145,7 +151,7 @@ int sdc_prepare(void) {
 }
 
 int sdc_save(int k) {
-  SDC_GUARD;
+  SDC_GUARD(SDO_SAVE);
   // The card may have been swapped since the last scan: check its layout again before writing
   if (!sdc_rd(0, SDC_BUF, 1) || sdc_check_mbr(SDC_BUF) != SDC_OK || !sdc_head(k)) return SDC_ERROR;
   uint32_t m = SDC_HEAD->magic;                           // something else is stored here: leave it alone
@@ -159,14 +165,19 @@ int sdc_save(int k) {
   memset(SDC_BUF, 0, 512);
   memcpy(SDC_BUF, src + SDC_WHOLE * 512, SDC_TAIL);
   if (!sdc_wr(s + SDC_WHOLE, SDC_BUF, 1) || !sdc_wr(s, src, 1)) return SDC_ERROR;
-  if (!sdc_verify(k)) { sdc_clear(k); return SDC_ERROR; }
+  if (!sdc_verify(k)) {
+    uint8_t e = sdc_err ? sdc_err : SDE_VERIFY;
+    sdc_clear(k);
+    sdc_err = e;
+    return SDC_ERROR;
+  }
   sdc_mark(k, true, cal_status & CALSTAT_ET);
   lastsaveid = SDC_ID(k);
   return SDC_OK;
 }
 
 int sdc_load(int k) {
-  SDC_GUARD;
+  SDC_GUARD(SDO_LOAD);
   if (!sdc_verify(k)) { sdc_mark(k, false, false); return SDC_ERROR; }       // current_props not touched
   uint32_t s = sdc_sector(k);
   uint8_t *dst = (uint8_t *)&current_props;

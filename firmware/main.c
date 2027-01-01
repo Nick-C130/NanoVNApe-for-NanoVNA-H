@@ -997,7 +997,9 @@ void update_backup_data(void) {
   set_backup_data32(0, bk.v);
   set_backup_data32(1, frequency0);
   set_backup_data32(2, frequency1);
+#ifndef __SD_RAW_CAL__                   // used by the SD card driver
   set_backup_data32(3, var_freq);
+#endif
   set_backup_data32(4, config._vna_mode);
 }
 
@@ -1010,7 +1012,9 @@ static void load_settings(void) {
         sweep_points = bk.points;                                // Restore settings depend from calibration data
         frequency0 = get_backup_data32(1);
         frequency1 = get_backup_data32(2);
+#ifndef __SD_RAW_CAL__
         var_freq   = get_backup_data32(3);
+#endif
       } else
         caldata_recall(0);
       // Here need restore settings not depend from cal data
@@ -3418,7 +3422,9 @@ int main(void)
  * SD Card init (if inserted) allow fix issues
  * Some card after insert work in SDIO mode and can corrupt SPI exchange (need switch it to SPI)
  */
-#if defined(__USE_SD_CARD__) || defined(__SD_RAW_CAL__)
+#ifdef __SD_RAW_CAL__
+  sdc_boot();
+#elif defined(__USE_SD_CARD__)
   disk_initialize(0);
 #endif
 

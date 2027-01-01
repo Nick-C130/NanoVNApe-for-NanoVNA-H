@@ -452,6 +452,11 @@ static const char *sui_sd_text(void) {
   return sui_sd_state == SDC_BAD_LAYOUT ? why[sdc_why] : sui_sd_state == SDC_ERROR ? "SD card: can't read it." :
          sui_sd_state == SDC_NO_CARD ? "No card found." : "No calibrations on this card yet.";
 }
+// Not inlined: sui_activate, which calls this, runs deep screens on a small stack
+static __attribute__((noinline)) void sui_sd_failed(const char *head, const char *then) {
+  char e[32]; plot_printf(e, sizeof e, "Error %d. %s", sdc_err, then);
+  ui_message_box(head, e, 3000);
+}
 static void sui_sd_scan(void) { sui_sd_state = sdc_scan(sui_sd_ok); }
 
 // Place for a band or range: its own, or for a custom range the one holding it.
@@ -2492,7 +2497,7 @@ static void sui_draw_slot_cell(int id, bool pressed) { sui_draw_cal_cell(id, id,
 // --- calibrations on the card: items 0 back, 1..6 entries, 7 / 8 previous / next page
 #define SUI_SD_PAGE 6
 #define SUI_SD_ITEM (SAVEAREA_MAX + 1)          // "SD card" button on the slot list
-static uint8_t sui_sd_page;
+static uint8_t sui_sd_page, sui_sd_back;       // back: the screen the list was opened from
 static int sui_sd_total(void) { int n = 0; for (uint32_t m = sdc_have; m; m &= m - 1) n++; return n; }
 
 // n-th calibration on the card, -1 past the last
@@ -2516,9 +2521,14 @@ static void sui_draw_sd_item(int item, bool pressed) {
 static void sui_draw_sd_list(void) {
   if (sui_sd_page * SUI_SD_PAGE >= sui_sd_total()) sui_sd_page = 0;     // the last page was emptied
   char buf[16]; plot_printf(buf, sizeof buf, "%d of %d", sui_sd_total(), SDC_COUNT);
+  if (sdc_last) plot_printf(buf, sizeof buf, "stopped %d-%d", sdc_last >> 8, sdc_last & 0xFF);   // before the restart
   sui_draw_header("SD card", buf, false);
   if (sui_sd_total() == 0)
     sui_text(6, 60, sui_sd_text(), SUI_MUTED, SUI_BG, 1);
+  if (sui_sd_state == SDC_ERROR) {
+    plot_printf(buf, sizeof buf, "Error %d", sdc_err);
+    sui_text(6, 74, buf, SUI_RED, SUI_BG, 1);
+  }
   if (sui_sd_state == SDC_BAD_LAYOUT) {
     sui_text(6, 84, "It can't hold calibrations until it is prepared.", SUI_TEXT, SUI_BG, 1);
     sui_text(6, 98, "Preparing it erases everything on it.", SUI_RED, SUI_BG, 1);
@@ -2648,7 +2658,7 @@ static uint8_t sui_prep_from;              // screen that asked to prepare the c
 static void sui_prepare_ask(void) { sui_prep_from = sui_screen; sui_confirm = CONF_PREPARE; sui_goto(SUI_CONFIRM); }
 static void sui_prepare_done(bool yes) {
   if (yes) {
-    if (sdc_prepare() != SDC_OK) ui_message_box("SD CARD", "Not prepared. Try again.", 2000);
+    if (sdc_prepare() != SDC_OK) sui_sd_failed("SD CARD NOT PREPARED", "Try again.");
     sui_sd_scan();
     if (sui_prep_from == SUI_SAVE) sui_slot = sui_default_slot();     // now the card, if that worked
   }
@@ -2918,7 +2928,8 @@ static bool sui_chip_changed;                // show the recalibrate reminder af
 // H4 items: 0 back, 1..4 chip, 5 coax row, 6..7 start screen, 8 theme
 #ifdef SUI_H
 // H items: 1..3 chip, 4 coax, 7 theme, tools 5 touch cal, 6 touch test, 8 version, 9 DFU
-#define SUI_SET_ITEMS 10
+#define SUI_SET_ITEMS 11
+#define SET_SD    10
 #define SET_COAX  4
 #define SET_THEME 7
 static void sui_set_rect(int item, sui_rect_t *r) {
@@ -2928,7 +2939,7 @@ static void sui_set_rect(int item, sui_rect_t *r) {
   else if (item == 4)          { r->x = 4;   r->y = 136; r->w = 212; }
   else if (item == 7)          { r->x = 220; r->y = 136; r->w = 96; }
   else if (item < 10)          { r->x = 4 + tool_col[item] * 79; r->y = 186; r->w = 75; }
-  else                         { r->w = 0; }
+  else                         { r->x = 214; r->y = 21; r->w = 102; }
 }
 #else
 #define SUI_SET_ITEMS 9
@@ -2985,12 +2996,13 @@ static void sui_draw_set_item(int item, bool pressed) {
   }
 #ifdef SUI_H
   if (item >= 5) {                 // tools that used to live in Expert's CONFIG menu
-    static const char *const tool[10] = {0, 0, 0, 0, 0, "Touch cal", "Touch test", 0, "Version", "DFU"};
+    static const char *const tool[11] = {0, 0, 0, 0, 0, "Touch cal", "Touch test", 0, "Version", "DFU", "SD card"};
     sui_rect_t r; sui_set_rect(item, &r);
     bool foc = sui_focus == item;
     pixel_t fill = pressed ? SUI_BORDER : SUI_PANEL;
     sui_frame(&r, fill, foc ? SUI_ACCENT : SUI_BORDER, foc ? 2 : 1);
-    sui_text(r.x + (r.w - sui_text_width(tool[item], 1)) / 2, r.y + (r.h - SUI_FH) / 2, tool[item], SUI_TEXT, fill, 1);
+    int sz = item == SET_SD ? 2 : 1;
+    sui_text(r.x + (r.w - sui_text_width(tool[item], sz)) / 2, r.y + (r.h - SUI_FH * sz) / 2, tool[item], SUI_TEXT, fill, sz);
     return;
   }
 #endif
@@ -3358,13 +3370,13 @@ static void sui_activate(int item) {
     case SUI_SLOTS:
       if (item == 0) sui_goto(SUI_BANDS);
 #ifdef __SD_RAW_CAL__
-      else if (item == SUI_SD_ITEM) { sui_sd_page = 0; sui_goto(SUI_SDLIST); }
+      else if (item == SUI_SD_ITEM) { sui_sd_page = 0; sui_sd_back = SUI_SLOTS; sui_goto(SUI_SDLIST); }
 #endif
       else { sui_sel_slot = item - 1; sui_goto(SUI_SLOT); }
       break;
 #ifdef __SD_RAW_CAL__
     case SUI_SDLIST:
-      if (item == 0) sui_goto(SUI_SLOTS);
+      if (item == 0) sui_goto(sui_sd_back);
       else if (item == 7 && sui_sd_state == SDC_BAD_LAYOUT) sui_prepare_ask();
       else if (item > 6) { sui_sd_page += item == 7 ? -1 : 1; sui_goto(SUI_SDLIST); }
       else { sui_sel_slot = SDC_ID(sui_sd_nth(sui_sd_page * SUI_SD_PAGE + item - 1)); sui_goto(SUI_SLOT); }
@@ -3447,6 +3459,9 @@ static void sui_activate(int item) {
       else if (item == SET_COAX) { sui_coax_return = SUI_SETTINGS; sui_goto(SUI_COAX); }
       else if (item == SET_THEME) { sui_theme ^= 1; sui_apply_theme(); sui_settings_write(); sui_draw_screen(); }
 #ifdef SUI_H
+#ifdef __SD_RAW_CAL__
+      else if (item == SET_SD) { sui_sd_page = 0; sui_sd_back = SUI_SETTINGS; sui_sd_scan(); sui_goto(SUI_SDLIST); }
+#endif
       else {                         // stock tools: they draw their own screens, then come back here
         if (item == 5) ui_touch_cal_exec();
         else if (item == 6) ui_touch_draw_test();
@@ -3469,7 +3484,7 @@ static void sui_activate(int item) {
         if (sui_slot == SUI_TO_SD && sui_sd_k < 0) { sui_prepare_ask(); break; }
         if (sui_slot == SUI_TO_SD) {
           if (sdc_save(sui_sd_k) != SDC_OK) {      // stay here: it can still go to a slot
-            ui_message_box("SD CARD", "Not saved. Try a slot.", 2000);
+            sui_sd_failed("SD CARD NOT SAVED", "Save to a slot.");
             sui_slot = sui_default_slot();
             sui_draw_screen();
             break;
