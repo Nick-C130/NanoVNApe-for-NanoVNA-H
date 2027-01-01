@@ -410,11 +410,15 @@ typedef struct { uint32_t f0, f1; uint16_t points, status; } sdc_info_t;
 #define SUI_SD_HF     SUI_BAND_COUNT           // places on the card: the bands, All HF, Cable, custom ranges
 #define SUI_SD_CABLE  (SUI_BAND_COUNT + 1)
 #define SUI_SD_CUST   (SUI_BAND_COUNT + 2)
+#define XCAL_SD       100                      // the USB command's id of the card's first place
 static uint16_t   sui_pin = NO_SAVE_SLOT;      // loaded by hand (RAM only: lost at power-off)
 static sdc_info_t sui_pin_info;
 static bool sui_fresh;           // the wizard's calibration is in use for the measurement right after it
 static bool sui_wide;            // "Use wider" was tapped: covering is enough
 static void sui_edges(int band, freq_t *lo, freq_t *hi);
+#ifdef __SD_RAW_CAL__
+static uint8_t xcal_state;       // a computer is sending a calibration: 1 started, 2 has THRU rows
+#endif
 
 // The sweep a band, All HF, Cable or custom range runs, and is calibrated over
 static void sui_sweep_range(int band, freq_t *lo, freq_t *hi) {
@@ -497,6 +501,9 @@ void ui_simple_expert_cal(void) { sui_pin = NO_SAVE_SLOT; }
 // Make a saved calibration the one in use. On a card error correction is off, and the user is told
 static bool sui_load_cal(uint16_t id) {
   bool ok = false;
+#ifdef __SD_RAW_CAL__
+  xcal_state = 0;                          // replaces what a computer was sending
+#endif
 #ifdef __SD_RAW_CAL__
   if (IS_SDC_ID(id)) ok = sdc_load(id & 0xFF) == SDC_OK;
   else
@@ -1170,65 +1177,86 @@ static void sui_draw_result(void) {
 }
 
 // --- Smith view -------------------------------------------------------------
-static const float sui_r_circ[] = {0.2f, 0.5f, 1.0f, 2.0f, 5.0f};
-
 static void sui_mk_xy(int i, float *px, float *py) {
   *px = SUI_SM_S / 2 + measured[0][i][0] * SUI_SM_R;
   *py = SUI_SM_S / 2 - measured[0][i][1] * SUI_SM_R;
 }
 
+// The H has no float hardware, so everything done per pixel here is in integers.
+static int32_t sui_sm_fix(float v) {          // chart position in pixels -> 1/256 pixel, kept in a safe range
+  if (v > 8000.0f) v = 8000.0f;
+  if (v < -8000.0f) v = -8000.0f;
+  return (int32_t)(v * 256.0f);
+}
+
+// Narrow the steps k0..k1 of p + k * d to those between lo and hi (one spare step at the end)
+static void sui_sm_clip(int32_t p, int32_t d, int32_t lo, int32_t hi, int32_t *k0, int32_t *k1) {
+  if (d < 0) { int32_t t = lo; lo = -hi; hi = -t; p = -p; d = -d; }
+  if (p > hi || (d == 0 && p < lo)) { *k1 = -1; return; }
+  if (d == 0) return;
+  if (p < lo) { int32_t k = (lo - p) / d; if (k > *k0) *k0 = k; }
+  int32_t k = (hi - p) / d + 1;
+  if (k < *k1) *k1 = k;
+}
+
+// Grid colour at x, y pixels from the chart centre (y up). With M = |Gamma|^2 and D = |1 - Gamma|^2,
+// both times R^2, the distance to a constant-r line is |R^2 - M - rk D| / 2R and to a constant-x line
+// |2 y R - xk D| / 2R (conformal map). A line is drawn where that is under 0.6 pixel.
+static pixel_t sui_sm_grid(int x, int y) {
+  static const uint8_t rk10[] = {2, 5, 10, 20, 50};      // r and x lines, times 10
+  const int R = (int)SUI_SM_R, lim = 12 * R;
+  int m = x * x + y * y;
+  if (m > (int)((SUI_SM_R + 0.6f) * (SUI_SM_R + 0.6f))) return SUI_BG;
+  int s = 9 * m - R * R;                                 // SWR 2:1 circle (|Gamma| = 1/3), dashed
+  if (s < 0) s = -s;
+  if (s < (int)(3.618f * SUI_SM_R) && (((int)(vna_atan2f(y, x) * 12.0f)) & 1)) return SUI_CYAN;
+  if (y < 0) y = -y;                                     // the grid is symmetrical
+  if (y == 0 || m > (int)((SUI_SM_R - 0.6f) * (SUI_SM_R - 0.6f))) return SUI_BORDER;
+  int d = (R - x) * (R - x) + y * y, r = 10 * (R * R - m), xr = 20 * R * y;
+  for (int k = 0; k < 5; k++) {
+    int t = rk10[k] * d, dr = r - t, dx = xr - t;
+    if ((dr > -lim && dr < lim) || (dx > -lim && dx < lim)) return SUI_BORDER;
+  }
+  return SUI_PANEL;
+}
+
 static void sui_render_smith(void) {
   const int SW = SPI_BUFFER_SIZE / SUI_SM_S;
-  const float c0 = SUI_SM_S / 2, eps = 0.6f / SUI_SM_R;
-  float mx, my; sui_mk_xy(sui_mk, &mx, &my);
-  int n = sweep_points;
+  float fx, fy; sui_mk_xy(sui_mk, &fx, &fy);
+  int mx = sui_sm_fix(fx) >> 4, my = sui_sm_fix(fy) >> 4;   // marker, 1/16 pixel
   for (int sx = 0; sx < SUI_SM_S; sx += SW) {
     int w = SUI_SM_S - sx < SW ? SUI_SM_S - sx : SW;
-    // background and grid. Distance to a constant-r or constant-x line in the
-    // Gamma plane is |r - rk| * |1 - Gamma|^2 / 2 (conformal map), so no sqrt is needed.
+    pixel_t *p = spi_buffer;
+    for (int y = 0; y < SUI_SM_S; y++)
+      for (int x = 0; x < w; x++) *p++ = sui_sm_grid(sx + x - SUI_SM_S / 2, SUI_SM_S / 2 - y);
+    // trace: segments rasterised into this strip, 2 px wide. Only the steps inside the strip are walked.
+    int32_t x0 = 0, y0 = 0;
+    for (int i = 0; i < sweep_points; i++) {
+      sui_mk_xy(i, &fx, &fy);
+      int32_t x1 = sui_sm_fix(fx), y1 = sui_sm_fix(fy), px = x0, py = y0;
+      x0 = x1; y0 = y1;
+      if (i == 0) continue;
+      int32_t dx = x1 - px, dy = y1 - py, ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+      int32_t k0 = 0, k1 = ((ax > ay ? ax : ay) >> 8) + 1;   // steps of one pixel at most
+      dx = dx * 256 / k1; dy = dy * 256 / k1; px *= 256; py *= 256;       // 1/65536 pixel
+      sui_sm_clip(px, dx, (sx - 1) * 65536, (sx + w) * 65536, &k0, &k1);
+      if (k1 >= 0) sui_sm_clip(py, dy, -65536, SUI_SM_S * 65536, &k0, &k1);
+      for (; k0 <= k1; k0++) {
+        int qx = ((px + dx * k0) >> 16) - sx, qy = (py + dy * k0) >> 16;
+        for (int o = 0; o < 4; o++) {
+          int ox = qx + (o & 1), oy = qy + (o >> 1);
+          if (ox >= 0 && ox < w && oy >= 0 && oy < SUI_SM_S) spi_buffer[oy * w + ox] = SUI_ACCENT;
+        }
+      }
+    }
+    // marker ring, radius 4 to 6.5 px
     for (int x = 0; x < w; x++) {
-      float gr = (sx + x - c0) / SUI_SM_R;
-      for (int y = 0; y < SUI_SM_S; y++) {
-        float gi = (c0 - y) / SUI_SM_R;
-        float m2 = gr * gr + gi * gi;
-        pixel_t c = SUI_BG;
-        if (m2 <= (1.0f + eps) * (1.0f + eps)) {
-          c = SUI_PANEL;
-          bool grid = (m2 > (1.0f - eps) * (1.0f - eps)) || (gi > -eps && gi < eps);
-          float d2 = (1.0f - gr) * (1.0f - gr) + gi * gi;
-          if (!grid && d2 > 1e-6f) {
-            float inv = 1.0f / d2, r = (1.0f - m2) * inv, xr = 2.0f * gi * inv, lim = eps * 2.0f * inv;
-            for (int k = 0; k < 5 && !grid; k++) {
-              float rk = sui_r_circ[k], dr = r - rk, dx1 = xr - rk, dx2 = xr + rk;
-              if ((dr > -lim && dr < lim) || (dx1 > -lim && dx1 < lim) || (dx2 > -lim && dx2 < lim)) grid = true;
-            }
-          }
-          if (grid) c = SUI_BORDER;
-          float s = m2 - (1.0f / 9.0f);      // SWR 2:1 circle (|Gamma| = 1/3), dashed
-          if (s > -0.67f * eps && s < 0.67f * eps && (((int)(vna_atan2f(gi, gr) * 12.0f)) & 1)) c = SUI_CYAN;
-        }
-        spi_buffer[y * w + x] = c;
+      int dx = (sx + x) * 16 - mx;
+      if (dx < -104 || dx > 104) continue;
+      for (int y = (my >> 4) - 7; y <= (my >> 4) + 7; y++) {
+        int dy = y * 16 - my, d = dx * dx + dy * dy;
+        if (y >= 0 && y < SUI_SM_S && d > 64 * 64 && d < 104 * 104) spi_buffer[y * w + x] = SUI_TEXT;
       }
-    }
-    // trace: segments rasterised into this strip, 2 px wide
-    for (int i = 0; i + 1 < n; i++) {
-      float x0, y0, x1, y1; sui_mk_xy(i, &x0, &y0); sui_mk_xy(i + 1, &x1, &y1);
-      if ((x0 < sx - 1 && x1 < sx - 1) || (x0 > sx + w && x1 > sx + w)) continue;
-      float dx = x1 - x0, dy = y1 - y0;
-      int steps = (int)(vna_sqrtf(dx * dx + dy * dy) * 2) + 1;
-      for (int k = 0; k <= steps; k++) {
-        int px = (int)(x0 + dx * k / steps) - sx, py = (int)(y0 + dy * k / steps);
-        for (int ox = 0; ox < 2; ox++) for (int oy = 0; oy < 2; oy++) {
-          int qx = px + ox, qy = py + oy;
-          if (qx >= 0 && qx < w && qy >= 0 && qy < SUI_SM_S) spi_buffer[qy * w + qx] = SUI_ACCENT;
-        }
-      }
-    }
-    // marker ring
-    for (int x = 0; x < w; x++) for (int y = (int)my - 8; y <= (int)my + 8; y++) {
-      if (y < 0 || y >= SUI_SM_S) continue;
-      float ddx = sx + x - mx, ddy = y - my, d = vna_sqrtf(ddx * ddx + ddy * ddy);
-      if (d > 4.0f && d < 6.5f) spi_buffer[y * w + x] = SUI_TEXT;
     }
     lcd_bulk(SUI_SM_X + sx, SUI_SM_Y, w, SUI_SM_S);
   }
@@ -1250,43 +1278,57 @@ static void sui_draw_smith_values(void) {
     sui_frame(&box, SUI_PANEL, SUI_BORDER, 1);
   }
   float r, x; sui_impedance(i, &r, &x);
+  (void)r;
   float f = getFrequency(i), w = 2.0f * VNA_PI * f;
   float gr = measured[0][i][0], gi = measured[0][i][1], l = gr * gr + gi * gi;
-  const char *k[6] = {i == sui_res.dip ? "Marker (at dip)" : "Marker", "Z, ohm", "", "SWR", SUI_T("Return loss", "RL"), SUI_T("Reflection coefficient", "Refl")};
-  char val[6][32];
-  sui_fmt_mhz(v, sizeof v, f);
-  plot_printf(val[0], 32, "%s MHz", v);
-  sui_fmt_z(val[1], 32, i);
-  if (x > 0.5f)       { float L = x / w;           k[2] = "Series L"; if (L < 1e-6f) sui_fmt(val[2], 32, L * 1e9f, 1, " nH"); else sui_fmt(val[2], 32, L * 1e6f, 2, " uH"); }
-  else if (x < -0.5f) { float C = -1.0f / (w * x); k[2] = "Series C"; if (C < 1e-9f) sui_fmt(val[2], 32, C * 1e12f, 0, " pF"); else sui_fmt(val[2], 32, C * 1e9f, 2, " nF"); }
-  else                { k[2] = "Reactance"; plot_printf(val[2], 32, "resistive"); }
-  float s = sui_swr(i);
-  if (s >= 99.0f) plot_printf(val[3], 32, "--"); else sui_fmt(val[3], 32, s, 2, "");
-  if (l < 1e-12f) plot_printf(val[4], 32, "> 60 dB"); else sui_fmt(val[4], 32, -vna_log10f_x_10(l), 1, " dB");
-  char ang[12];
-  sui_fmt(v, sizeof v, vna_sqrtf(l), 3, "");
-  sui_fmt(ang, sizeof ang, vna_atan2f_deg(gi, gr), 0, " deg");
-  plot_printf(val[5], 32, "%s, %s", v, ang);
-  (void)r;
-  // One row per value: small label, large value (falls back to normal size if too wide)
+  // One row per value: small label, large value (falls back to normal size if too wide).
+  // Formatted one row at a time: the UI thread has little stack to spare.
   for (int j = 0; j < 6; j++) {
     int y = ry + j * rh;
+    const char *k;
+    char val[32];
+    if (j == 0) {
+      k = i == sui_res.dip ? "Marker (at dip)" : "Marker";
+      sui_fmt_mhz(v, sizeof v, f);
+      plot_printf(val, sizeof val, "%s MHz", v);
+    } else if (j == 1) {
+      k = "Z, ohm";
+      sui_fmt_z(val, sizeof val, i);
+    } else if (j == 2) {
+      if (x > 0.5f)       { float L = x / w;           k = "Series L"; if (L < 1e-6f) sui_fmt(val, sizeof val, L * 1e9f, 1, " nH"); else sui_fmt(val, sizeof val, L * 1e6f, 2, " uH"); }
+      else if (x < -0.5f) { float C = -1.0f / (w * x); k = "Series C"; if (C < 1e-9f) sui_fmt(val, sizeof val, C * 1e12f, 0, " pF"); else sui_fmt(val, sizeof val, C * 1e9f, 2, " nF"); }
+      else                { k = "Reactance"; plot_printf(val, sizeof val, "resistive"); }
+    } else if (j == 3) {
+      k = "SWR";
+      float s = sui_swr(i);
+      if (s >= 99.0f) plot_printf(val, sizeof val, "--"); else sui_fmt(val, sizeof val, s, 2, "");
+    } else if (j == 4) {
+      k = SUI_T("Return loss", "RL");
+      if (l < 1e-12f) plot_printf(val, sizeof val, "> 60 dB"); else sui_fmt(val, sizeof val, -vna_log10f_x_10(l), 1, " dB");
+    } else {
+      k = SUI_T("Reflection coefficient", "Refl");
+      sui_fmt(v, sizeof v, vna_sqrtf(l), 3, ", ");
+      plot_printf(val, sizeof val, "%s", v);
+      sui_fmt(v, sizeof v, vna_atan2f_deg(gi, gr), 0, " deg");
+      int n = 0; while (val[n]) n++;
+      plot_printf(val + n, sizeof val - n, "%s", v);
+    }
 #ifdef SUI_H
     if (j >= 3) {        // last three on one line each: label left, value right
       y = ry + 3 * rh + (j - 3) * 24 + 4;
-      sui_text(tx, y + 5, k[j], SUI_MUTED, SUI_PANEL, 1);
-      int vs = sui_text_width(k[j], 1) + 8 + sui_text_width(val[j], 2) <= box.w - 12 ? 2 : 1;
-      sui_text(box.x + box.w - 6 - sui_text_width(val[j], vs), vs == 2 ? y : y + 5, val[j], SUI_TEXT, SUI_PANEL, vs);
+      sui_text(tx, y + 5, k, SUI_MUTED, SUI_PANEL, 1);
+      int vs = sui_text_width(k, 1) + 8 + sui_text_width(val, 2) <= box.w - 12 ? 2 : 1;
+      sui_text(box.x + box.w - 6 - sui_text_width(val, vs), vs == 2 ? y : y + 5, val, SUI_TEXT, SUI_PANEL, vs);
       continue;
     }
 #endif
-    sui_text(tx, y, k[j], SUI_MUTED, SUI_PANEL, 1);
+    sui_text(tx, y, k, SUI_MUTED, SUI_PANEL, 1);
+    int size = sui_text_width(val, 2) <= box.w - 16 ? 2 : 1;
+    sui_text(tx, y + (size == 2 ? vy : vy + 3), val, j == 0 ? SUI_ACCENT : SUI_TEXT, SUI_PANEL, size);
     if (j == 1) {                    // |Z| and angle beside the Z label
-      char zm[32]; sui_fmt_zmag(zm, sizeof zm, i, " ");
-      sui_text(box.x + box.w - 6 - sui_text_width(zm, 1), y, zm, SUI_MUTED, SUI_PANEL, 1);
+      sui_fmt_zmag(val, sizeof val, i, " ");
+      sui_text(box.x + box.w - 6 - sui_text_width(val, 1), y, val, SUI_MUTED, SUI_PANEL, 1);
     }
-    int size = sui_text_width(val[j], 2) <= box.w - 16 ? 2 : 1;
-    sui_text(tx, y + (size == 2 ? vy : vy + 3), val[j], j == 0 ? SUI_ACCENT : SUI_TEXT, SUI_PANEL, size);
   }
 }
 
@@ -1315,9 +1357,9 @@ static void sui_draw_smith(void) {
   sui_draw_status();
   sui_analyze();
   if (sui_mk >= sweep_points) sui_mk = sui_res.dip;
-  sui_render_smith();
+  sui_draw_smith_buttons(0);       // buttons and readout first: the chart takes longest
   sui_draw_smith_values();
-  sui_draw_smith_buttons(0);
+  sui_render_smith();
 }
 
 
@@ -3640,6 +3682,109 @@ void ui_enter_simple(void) {
   if (sui_start_expert) return;
   ui_mode_simple();
 }
+
+#ifdef __SD_RAW_CAL__
+//------------------------------------------------------------------------------
+// USB command "xcal": a computer reads what is stored, and stores a calibration it made. See XCAL.md
+//------------------------------------------------------------------------------
+int shell_printf(const char *fmt, ...);
+
+// 8 hex digits -> one word; false when they are not all hex digits
+static bool xcal_hex(const char *s, uint32_t *o) {
+  uint32_t v = 0;
+  for (int i = 0; i < 8; i++) {
+    uint32_t c = s[i];
+    if (c - '0' < 10) c -= '0';
+    else if ((c |= 0x20) - 'a' < 6) c -= 'a' - 10;
+    else return false;
+    v = v << 4 | c;
+  }
+  *o = v;
+  return true;
+}
+
+// Not inlined: "begin" draws a screen, which needs the stack
+static __attribute__((noinline)) void xcal_list(void) {
+  sui_sd_scan();
+  shell_printf("sd %d\r\n", sui_sd_state);
+  for (int i = 0; i < SAVEAREA_MAX + (sui_sd_state == SDC_OK ? SDC_COUNT : 0); i++) {
+    int k = i - SAVEAREA_MAX;
+    sdc_info_t f;
+    if (!sui_cal_info(k < 0 ? i : SDC_ID(k), &f)) memset(&f, 0, sizeof f);
+    shell_printf("%d %u %u %d %d\r\n", k < 0 ? i : XCAL_SD + k, f.f0, f.f1, f.points, f.status);
+  }
+}
+
+static const char *xcal_begin(uint32_t f0, uint32_t f1, uint32_t power) {
+  if (f0 < FREQUENCY_MIN || f1 > FREQUENCY_MAX || f0 >= f1) return "range";
+  // What is in use goes: there is no memory for two. The home screen, so nothing measures with half of it
+  ui_mode = UI_SIMPLE;
+  set_area_size(0, 0);
+  sui_goto(SUI_HOME);
+  cal_status = 0;
+  lastsaveid = NO_SAVE_SLOT;
+  request_to_redraw(REDRAW_CAL_STATUS);
+  cal_frequency0 = f0; cal_frequency1 = f1;
+  cal_sweep_points = SWEEP_POINTS_MAX;
+  cal_power = power > SI5351_CLK_DRIVE_STRENGTH_8MA ? SI5351_CLK_DRIVE_STRENGTH_AUTO : power;
+  memset(cal_data, 0, sizeof cal_data);                     // a row that never comes fails the checksum
+  for (int i = 0; i < SWEEP_POINTS_MAX; i++) cal_data[ETERM_ET][i][0] = 1.0f;
+  xcal_state = 1;
+  return NULL;
+}
+
+static __attribute__((noinline)) const char *xcal_row(uint32_t i, const char *s) {
+  int t = ETERM_ED, n = 3;                                  // ED, ES and ER of one point, or its ET
+  if (i >= 128) { i -= 128; t = ETERM_ET; n = 1; }
+  if (i >= SWEEP_POINTS_MAX || strlen(s) != (size_t)n * 16) return "row";
+  for (; n--; t++)
+    for (int j = 0; j < 2; j++, s += 8) {
+      uint32_t v;
+      if (!xcal_hex(s, &v) || (v << 1) >= 0xFF000000) return "row";       // not hex, or not a finite number
+      memcpy(&cal_data[t][i][j], &v, 4);
+      if (t == ETERM_ET) xcal_state = 2;
+    }
+  return NULL;
+}
+
+static __attribute__((noinline)) const char *xcal_end(uint32_t id, const char *s) {
+  const char *e = NULL;
+  uint32_t k = id - XCAL_SD, want, sum = 0;
+  if (id >= SAVEAREA_MAX && (k >= SDC_COUNT || !sui_sd_ok(k, cal_frequency0, cal_frequency1))) return "place";
+  const uint32_t *p = (const uint32_t *)(const void *)cal_data;
+  for (int i = 0; i < ETERM_EX * SWEEP_POINTS_MAX * 2; i++) sum = __ROR(sum, 31) + p[i];
+  if (strlen(s) != 8 || !xcal_hex(s, &want) || sum != want) return "sum";
+  // The sweep is stored too: the calibration's own
+  set_sweep_points(SWEEP_POINTS_MAX);
+  set_sweep_frequency(ST_START, cal_frequency0);
+  set_sweep_frequency(ST_STOP, cal_frequency1);
+  set_power(cal_power);
+  cal_status = CALSTAT_LOAD | CALSTAT_ES | CALSTAT_ER | CALSTAT_APPLY | (xcal_state == 2 ? CALSTAT_ET : 0);
+  if (id < SAVEAREA_MAX) {
+    sui_save_slot(id);
+    if (!get_properties(id)) e = "slot";                    // read back: the write failed
+  } else {
+    sui_sd_scan();                                          // the card may have been swapped
+    if (sui_sd_state != SDC_OK || sdc_save(k) != SDC_OK) e = "card";
+  }
+  if (e) { cal_status = 0; lastsaveid = NO_SAVE_SLOT; }
+  sui_pin = NO_SAVE_SLOT;                                   // this one is in use now
+  request_to_redraw(REDRAW_BACKUP | REDRAW_CAL_STATUS);
+  return e;
+}
+
+void ui_simple_xcal(int argc, char *argv[]) {
+  const char *e = "usage";
+  char c = argc ? argv[0][0] : 0;
+  if (c == 'l') { xcal_list(); return; }
+  if (c == 'b') { if (argc == 4) e = xcal_begin(my_atoui(argv[1]), my_atoui(argv[2]), my_atoui(argv[3])); }
+  else if (xcal_state == 0 || cal_status) e = "not started";              // or the H calibrated or recalled since
+  else if (c == 'e') { if (argc == 3) { e = xcal_end(my_atoui(argv[1]), argv[2]); xcal_state = 0; } }
+  else if (argc == 2 && c >= '0' && c <= '9') e = xcal_row(my_atoui(argv[0]), argv[1]);
+  if (e) shell_printf("err %s\r\n", e);
+  else shell_printf("ok\r\n");
+}
+#endif
 
 static UI_FUNCTION_CALLBACK(menu_simple_cb) {
   (void)data;
