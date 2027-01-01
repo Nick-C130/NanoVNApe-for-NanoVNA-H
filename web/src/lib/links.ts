@@ -2,7 +2,9 @@
 
 /** The device answers nothing any more, not even an empty line. Only switching it off and on helps. */
 export class DeviceStalledError extends Error {
-  constructor() { super("The device stopped answering."); this.name = "DeviceStalledError"; }
+  /** `at` says what it was doing: the command and how long it was silent. */
+  at: string;
+  constructor(at = "") { super(`The device stopped answering${at && ` (${at})`}.`); this.name = "DeviceStalledError"; this.at = at; }
 }
 
 export type TraceFn = (dir: "tx" | "rx", bytes: Uint8Array) => void;
@@ -19,7 +21,11 @@ export abstract class LinkBase {
   private tail = 0;
   private waiters: (() => void)[] = [];
 
+  /** Bytes received since the link opened. */
+  received = 0;
+
   push(chunk: Uint8Array): void {
+    this.received += chunk.length;
     this.trace?.("rx", chunk);
     if (!chunk.length) return;
     const live = this.tail - this.head;

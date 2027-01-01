@@ -119,15 +119,20 @@ export class NanoVNA {
   /** Send one command and return the lines it printed (echo and blanks removed). */
   private async cmd(command: string, timeout = 4000): Promise<string[]> {
     this.link.flush();
-    await this.sendLine(command);
+    const t0 = Date.now(), before = this.link.received;
+    // Without the data of a calibration row
+    const stalled = (what = "") => new DeviceStalledError(`${command.replace(/ [0-9a-f]{16,}$/, "")}: ${what}no reply for ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    try { await this.sendLine(command); }
+    catch (e) { throw e instanceof DeviceStalledError ? stalled("not accepted, ") : e; }
     let reply: Uint8Array;
     try { reply = await this.readUntil("ch>", timeout); }
     catch (e) {
       if (this.link.closed) throw e;
       // Lost bytes and a locked-up device look the same so far. A live one answers an empty line at once.
       this.link.flush();
-      await this.sendLine("");
-      try { await this.readUntil("ch>", 2000); } catch { throw this.link.closed ? e : new DeviceStalledError(); }
+      // What did arrive, such as the echoed command, tells a deaf device from a busy one.
+      const got = this.link.received - before;
+      try { await this.sendLine(""); await this.readUntil("ch>", 2000); } catch { throw this.link.closed ? e : stalled(`${got} bytes, then `); }
       throw new Error("The device's reply was incomplete.", { cause: e });
     }
     const text = new TextDecoder().decode(reply);

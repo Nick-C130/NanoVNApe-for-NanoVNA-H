@@ -18,6 +18,9 @@ export class SimBootloader {
   corrupt: { page: number; times: number } | null = null;
   /** Report a write error for the next write to this page (for tests). */
   failPage: number | null = null;
+  /** Never finish the erase or write after this many more, until closed and opened again, as happened on the real one (for tests). */
+  stickAfter = Infinity;
+  private stuck = false;
   /** Time each erase or write takes. */
   busyMs = 0;
   configuration: unknown = {};
@@ -29,7 +32,7 @@ export class SimBootloader {
 
   constructor(flash: Uint8Array) { this.flash = flash; }
 
-  async open() { this.opened = true; }
+  async open() { this.opened = true; if (this.stuck) { this.stuck = false; this.stickAfter = Infinity; this.job = null; this.state = IDLE; } }
   async close() { this.opened = false; }
   async selectConfiguration() { /* only one */ }
   async claimInterface() { /* always free */ }
@@ -55,7 +58,9 @@ export class SimBootloader {
     if (setup.request === 3) {
       let wait = 0;
       if (this.state === SYNC) { this.state = BUSY; wait = this.busyMs; }
+      else if (this.state === BUSY && this.job && this.stickAfter <= 0) { this.stuck = true; wait = 100; }
       else if (this.state === BUSY && this.job) {
+        this.stickAfter--;
         const job = this.job;
         this.job = null;
         this.state = DNIDLE;
