@@ -15,14 +15,22 @@ _Static_assert(offsetof(properties_t, _cal_status) < 510, "header fields must be
 _Static_assert(sizeof(spi_buffer) >= 512, "work area too small");
 
 uint32_t sdc_have, sdc_thru;
+uint8_t sdc_why;
 
 #define SDC_BUF   ((uint8_t *)spi_buffer)
 #define SDC_HEAD  ((const properties_t *)spi_buffer)
 #define SDC_WHOLE (sizeof(properties_t) / 512)            // whole sectors
 #define SDC_TAIL  (sizeof(properties_t) % 512)            // bytes in the last one
 
-static bool sdc_rd(uint32_t sector, void *b, int n)       { return disk_read(0, b, sector, n) == RES_OK; }
-static bool sdc_wr(uint32_t sector, const void *b, int n) { return disk_write(0, b, sector, n) == RES_OK; }
+// Transfers carry a checksum: a damaged one is tried again
+static bool sdc_rd(uint32_t sector, void *b, int n) {
+  for (int i = 0; i < 3; i++) if (disk_read(0, b, sector, n) == RES_OK) return true;
+  return false;
+}
+static bool sdc_wr(uint32_t sector, const void *b, int n) {
+  for (int i = 0; i < 3; i++) if (disk_write(0, b, sector, n) == RES_OK) return true;
+  return false;
+}
 static uint32_t sdc_sector(int k) { return SDC_FIRST + k * SDC_SECTORS; }
 
 // The card shares its bus and work area with the display. A USB command such as capture may run in the
@@ -38,6 +46,7 @@ static void sdc_unlock(uint8_t *ui) { sweep_mode |= *ui; }
 #define SDC_GUARD  uint8_t guard __attribute__((cleanup(sdc_unlock))) = sdc_lock()
 
 int sdc_check_mbr(const uint8_t *s) {
+  sdc_why = SDC_WHY_TABLE;
   if (s[510] != 0x55 || s[511] != 0xAA) return SDC_BAD_LAYOUT;                // never formatted
   if (!memcmp(s + 54, "FAT", 3) || !memcmp(s + 82, "FAT", 3) || !memcmp(s + 3, "EXFAT", 5) || !memcmp(s + 3, "NTFS", 4))
     return SDC_BAD_LAYOUT;                                                    // a volume with no partition table
@@ -46,7 +55,8 @@ int sdc_check_mbr(const uint8_t *s) {
     if (e[0] & 0x7F) return SDC_BAD_LAYOUT;                                   // not a partition table
     if (e[4] == 0) continue;
     uint32_t lba = e[8] | e[9] << 8 | e[10] << 16 | (uint32_t)e[11] << 24;
-    if (e[4] == 0xEE || lba < SDC_END) return SDC_BAD_LAYOUT;                 // GPT, or the gap is too small
+    if (e[4] == 0xEE) { sdc_why = SDC_WHY_GPT; return SDC_BAD_LAYOUT; }
+    if (lba < SDC_END) { sdc_why = SDC_WHY_ROOM; return SDC_BAD_LAYOUT; }     // the gap is too small
     any = true;
   }
   return any ? SDC_OK : SDC_BAD_LAYOUT;
@@ -108,6 +118,30 @@ static bool sdc_clear(int k) {
 int sdc_delete(int k) {
   SDC_GUARD;
   return sdc_clear(k) && sdc_head(k) && SDC_HEAD->magic == 0 ? SDC_OK : SDC_ERROR;
+}
+
+int sdc_prepare(void) {
+  SDC_GUARD;
+  if (disk_initialize(0) != 0) return SDC_NO_CARD;
+  if (!sdc_rd(0, SDC_BUF, 1)) return SDC_ERROR;
+  if (sdc_check_mbr(SDC_BUF) == SDC_OK) return SDC_OK;     // swapped for a good card since the question was asked
+  uint32_t n = disk_sectors();
+  if (n < 2 * SDC_PART) return SDC_ERROR;
+  memset(SDC_BUF, 0, 512);
+  // The old GPT header and file system must not be found again; the places must read as empty
+  if (!sdc_wr(1, SDC_BUF, 1) || !sdc_wr(SDC_PART, SDC_BUF, 1)) return SDC_ERROR;
+  for (int k = 0; k < SDC_COUNT; k++) if (!sdc_clear(k)) return SDC_ERROR;
+  // One partition after the gap, left for a computer to format
+  uint8_t *e = SDC_BUF + 446;
+  n -= SDC_PART;
+  e[1] = e[2] = e[3] = e[5] = e[6] = e[7] = 0xFF;          // no cylinder/head/sector address
+  e[4] = n < 4u << 20 ? 0x0E : n < 64u << 20 ? 0x0C : 0x07;  // FAT16 below 2 GB, FAT32 to 32 GB, exFAT
+  e[9] = SDC_PART >> 8;
+  for (int i = 0; i < 4; i++) e[12 + i] = n >> 8 * i;
+  SDC_BUF[510] = 0x55; SDC_BUF[511] = 0xAA;
+  if (!sdc_wr(0, SDC_BUF, 1)) return SDC_ERROR;
+  memset(SDC_BUF, 0, 512);
+  return sdc_rd(0, SDC_BUF, 1) && sdc_check_mbr(SDC_BUF) == SDC_OK ? SDC_OK : SDC_ERROR;
 }
 
 int sdc_save(int k) {

@@ -2,7 +2,13 @@
 
 - Raw sectors 1024 to 1311, in the unused gap before the first partition. No files are touched.
 - 32 places of 9 sectors: 0-14 the bands, 15 All HF, 16 Cable, 17-31 custom ranges.
-- Needs an MBR-partitioned card whose first partition starts at sector 1312 or later, which is usual.
-  GPT, blank or unpartitioned cards are refused and not written; the save goes to a flash slot instead.
+- Needs an MBR partition table and a first partition at sector 1312 or later, which is usual on cards from 4 GB.
+  Other cards are refused and not written; the save goes to a flash slot instead. The H says why: no partition table,
+  a GPT partition table, or a partition that starts too early.
+- "Prepare card" (Saved cals > SD card, or the arrows on the Save screen) makes a refused card usable, after a question.
+  **Everything on the card is lost.** It writes a new partition table with one partition from 4 MB to the end. A computer
+  can then format that partition for files; formatting leaves the calibrations alone, repartitioning may not.
+- Needs a card of 8 MB or more (16,384 sectors). Cards up to 2 GB run at half speed. All transfers carry a CRC, and a damaged one is
+  tried up to three times.
 - A save is read back and checked. A place holding anything that is not a calibration is not overwritten.
 - Computers do not show this area. Repartitioning or imaging the card can erase it.

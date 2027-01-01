@@ -1145,8 +1145,10 @@ void ili9341_test(int mode) {
 // Use for enable CRC check of Tx and Rx data on SPI
 // If enable both CRC check, on initialization send SD command - CRC_ON_OFF vs ON
 // And Card begin check received data and answer on CRC errors
-//#define SD_USE_COMMAND_CRC
-//#define SD_USE_DATA_CRC
+#ifdef __SD_RAW_CAL__
+#define SD_USE_COMMAND_CRC
+#define SD_USE_DATA_CRC
+#endif
 
 // Use DMA on sector data Tx to SD card (only if enabled Tx DMA for LCD)
 #ifdef __USE_DISPLAY_DMA__
@@ -1168,6 +1170,15 @@ void ili9341_test(int mode) {
 #define SD_SPI_SPEED        SPI_BR_DIV2
 // div4 give less error and high speed for Rx
 #define SD_SPI_RX_SPEED     SPI_BR_DIV2
+
+// Cards up to 2 GB are old: half speed
+#ifdef __SD_RAW_CAL__
+#define SD_CARD_SPEED       ((CardStatus & CT_BLOCK) ? SPI_BR_DIV2 : SPI_BR_DIV4)
+#undef  SD_SPI_SPEED
+#define SD_SPI_SPEED        SD_CARD_SPEED
+#undef  SD_SPI_RX_SPEED
+#define SD_SPI_RX_SPEED     SD_CARD_SPEED
+#endif
 
 // Define SD SPI speed on initialization (100-400kHz need)
 #define SD_INIT_SPI_SPEED   SPI_BR_DIV256
@@ -1479,18 +1490,20 @@ DSTATUS disk_initialize(BYTE pdrv) {
           type = (ocr & _OCR(SD_OCR_CAPACITY)) ? CT_SD2 | CT_BLOCK : CT_SD2;
         }
       }
-#if defined(SD_USE_COMMAND_CRC) && defined(SD_USE_DATA_CRC)
-      SD_SendCmd(CMD59, 1); // Enable CRC check on card
-#endif
     } else { // SDC V1 or MMC
       uint8_t cmd = (SD_SendCmd(ACMD41, 0) <= 1) ? ACMD41 : CMD1; // cmd for idle state
       DEBUG_PRINT(" CMD8 Fail, cmd = 0x%02x\r\n", cmd);
       while(SD_SendCmd(cmd, 0) && --cnt)                          // Wait idle state (depend from card type)
         chThdSleepMilliseconds(10);
-      if (cnt && SD_SendCmd(CMD16, SD_SECTOR_SIZE) == 0)          // SET_BLOCKLEN and set type
+      if (cnt)
         type = cmd == ACMD41 ? CT_SD1 : CT_MMC;
       DEBUG_PRINT(" CMD16 %d %d\r\n", cnt, type);
     }
+#if defined(SD_USE_COMMAND_CRC) && defined(SD_USE_DATA_CRC)
+    if (type) SD_SendCmd(CMD59, 1); // Enable CRC check on card
+#endif
+    // Cards up to 2 GB (any version): SET_BLOCKLEN, as the default may be 1024
+    if (type && !(type & CT_BLOCK) && SD_SendCmd(CMD16, SD_SECTOR_SIZE) != 0) type = 0;
 #if 0 // Switch to High Speed mode (Allow run up to 50MHz, default speed up to 25MHz)
     // CMD6 group 1 access mode (speed)
     //      group 2 command system
@@ -1531,6 +1544,23 @@ DSTATUS disk_initialize(BYTE pdrv) {
     CardStatus = CT_POWER_ON | type;
   return disk_status(pdrv);
 }
+
+#ifdef __SD_RAW_CAL__
+// Size of the card in sectors from its CSD register, 0 if it can't be read
+uint32_t disk_sectors(void) {
+  uint8_t csd[16];
+  if (!(CardStatus & CT_POWER_ON)) return 0;
+  SD_Select_SPI(SD_CARD_SPEED);
+  bool ok = SD_SendCmd(CMD9, 0) == 0 && SD_RxDataBlock(csd, 16, SD_TOKEN_START_BLOCK);
+  SD_Unselect_SPI();
+  if (!ok) return 0;
+  if ((csd[0] >> 6) == 1)                                                            // SDHC and SDXC
+    return ((((uint32_t)csd[7] & 0x3F) << 16 | (uint32_t)csd[8] << 8 | csd[9]) + 1) << 10;
+  uint32_t size = ((uint32_t)csd[6] & 3) << 10 | (uint32_t)csd[7] << 2 | csd[8] >> 6;  // up to 2 GB
+  int n = (csd[5] & 0x0F) + ((csd[9] & 3) << 1 | csd[10] >> 7) + 2 - 9;
+  return n < 0 ? 0 : (size + 1) << n;
+}
+#endif
 
 // diskio.c - Return disk status
 DSTATUS disk_status(BYTE pdrv) {

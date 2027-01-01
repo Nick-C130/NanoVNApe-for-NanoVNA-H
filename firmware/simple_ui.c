@@ -447,6 +447,11 @@ static bool sui_sd_ok(int k, uint32_t f0, uint32_t f1) {
   freq_t lo, hi; sui_sweep_range(sui_sd_band(k), &lo, &hi);
   return f0 == lo && f1 == hi;
 }
+static const char *sui_sd_text(void) {
+  static const char *const why[] = {"SD card: no partition table.", "SD card: GPT partition table.", "SD card: partition starts too early."};
+  return sui_sd_state == SDC_BAD_LAYOUT ? why[sdc_why] : sui_sd_state == SDC_ERROR ? "SD card: can't read it." :
+         sui_sd_state == SDC_NO_CARD ? "No card found." : "No calibrations on this card yet.";
+}
 static void sui_sd_scan(void) { sui_sd_state = sdc_scan(sui_sd_ok); }
 
 // Place for a band or range: its own, or for a custom range the one holding it.
@@ -778,7 +783,7 @@ static const sui_rect_t sui_slot_up     = {422, 186,  48, 48};
 #define SUI_TO_SD    SAVEAREA_MAX
 #ifdef __SD_RAW_CAL__
 static int8_t sui_sd_k = -1;      // place on the card for the calibration just made, -1 none
-#define SUI_SAVE_CHOICES (SAVEAREA_MAX + (sui_sd_k >= 0))
+#define SUI_SAVE_CHOICES (SAVEAREA_MAX + (sui_sd_k >= 0 || sui_sd_state == SDC_BAD_LAYOUT))
 #else
 #define SUI_SAVE_CHOICES SAVEAREA_MAX
 #endif
@@ -803,10 +808,15 @@ static void sui_draw_slot(void) {
   sui_fill(SUI_SLOT_TX, sy, SUI_SLOT_TW, sui_slot_down.h, SUI_BG);
 #ifdef __SD_RAW_CAL__
   if (sui_slot == SUI_TO_SD) {
-    sui_text(SUI_SLOT_TX + (SUI_SLOT_TW - sui_text_width("Save to SD card", 2)) / 2, sy + 2, "Save to SD card", SUI_TEXT, SUI_BG, 2);
-    char l[16]; sui_cal_label(l, sizeof l, SDC_ID(sui_sd_k));
-    plot_printf(buf, sizeof buf, "%s %s", sdc_have >> sui_sd_k & 1 ? "updates" : "new:", l);
-    sui_text(SUI_SLOT_TX + (SUI_SLOT_TW - sui_text_width(buf, 1)) / 2, sy + sui_slot_down.h - SUI_FH - 5, buf, SUI_MUTED, SUI_BG, 1);
+    bool prep = sui_sd_k < 0;                // a card that needs preparing first
+    const char *t = prep ? "Prepare SD card" : "Save to SD card";
+    sui_text(SUI_SLOT_TX + (SUI_SLOT_TW - sui_text_width(t, 2)) / 2, sy + 2, t, SUI_TEXT, SUI_BG, 2);
+    if (prep) plot_printf(buf, sizeof buf, "erases everything on it");
+    else {
+      char l[16]; sui_cal_label(l, sizeof l, SDC_ID(sui_sd_k));
+      plot_printf(buf, sizeof buf, "%s %s", sdc_have >> sui_sd_k & 1 ? "updates" : "new:", l);
+    }
+    sui_text(SUI_SLOT_TX + (SUI_SLOT_TW - sui_text_width(buf, 1)) / 2, sy + sui_slot_down.h - SUI_FH - 5, buf, prep ? SUI_RED : SUI_MUTED, SUI_BG, 1);
     return;
   }
 #endif
@@ -835,7 +845,12 @@ static void sui_draw_save_controls(int pressed) {
   sui_draw_arrow(&sui_slot_down, false, pressed == 3, sui_focus == 3);
   sui_draw_arrow(&sui_slot_up,   true,  pressed == 4, sui_focus == 4);
   sui_button(&sui_save_nosave, "Don't save", false, pressed == 1, sui_focus == 1);
-  sui_button(&sui_save_save,   "Save", true, pressed == 2, sui_focus == 2);
+#ifdef __SD_RAW_CAL__
+  bool prep = sui_slot == SUI_TO_SD && sui_sd_k < 0;
+#else
+  const bool prep = false;
+#endif
+  sui_button(&sui_save_save,   prep ? "Prepare" : "Save", true, pressed == 2, sui_focus == 2);
 }
 
 static void sui_draw_save(void) {
@@ -854,9 +869,10 @@ static void sui_draw_save(void) {
   sui_text(sx, ly[1], buf, SUI_TEXT, SUI_BG, 1);
   sui_text(sx, ly[2], sui_done_mask & 8 ? "OPEN, SHORT, LOAD and THRU measured." : "OPEN, SHORT and LOAD measured; THRU skipped.", SUI_MUTED, SUI_BG, 1);
 #ifdef __SD_RAW_CAL__
-  if (sui_sd_state == SDC_BAD_LAYOUT || sui_sd_state == SDC_ERROR)
-    sui_text(sx, ly[3], sui_sd_state == SDC_ERROR ? "SD card: can't read it." : "SD card: no room before its first partition.", SUI_RED, SUI_BG, 1);
-  else
+  if (sui_sd_state == SDC_BAD_LAYOUT || sui_sd_state == SDC_ERROR) {
+    sui_text(sx, ly[3], sui_sd_text(), SUI_RED, SUI_BG, 1);
+    if (sui_sd_state == SDC_BAD_LAYOUT) sui_text(sx + sui_text_width(sui_sd_text(), 1) + 6, ly[3], "Arrows: prepare.", SUI_RED, SUI_BG, 1);
+  } else
 #endif
   sui_text(sx, ly[3], LCD_WIDTH == 320 ? "Saved cals load when you pick that band." : "Saved slots load automatically when you pick a band.", SUI_MUTED, SUI_BG, 1);
   sui_fill(SUI_T(10, 4), ly[4], LCD_WIDTH - 2 * SUI_T(10, 4), 1, SUI_BORDER);
@@ -2356,7 +2372,7 @@ typedef struct { uint32_t magic; char name[SUI_NAME_LEN]; } sui_name_t;
 _Static_assert(sizeof(properties_t) + 32 <= SAVE_PROP_CONFIG_SIZE, "no room for slot names");
 
 static uint16_t sui_sel_slot;                // slot open on the detail screen
-enum { CONF_DELETE = 1, CONF_REPLACE };
+enum { CONF_DELETE = 1, CONF_REPLACE, CONF_PREPARE };
 static uint8_t sui_confirm;
 
 static uintptr_t sui_slot_addr(int id) { return SAVE_PROP_CONFIG_ADDR + id * SAVE_PROP_CONFIG_SIZE; }
@@ -2486,7 +2502,7 @@ static int sui_sd_nth(int n) {
 }
 static bool sui_sd_item_enabled(int item) {
   if (item == 0) return true;
-  if (item == 7) return sui_sd_page > 0;
+  if (item == 7) return sui_sd_page > 0 || sui_sd_state == SDC_BAD_LAYOUT;
   if (item == 8) return sui_sd_nth((sui_sd_page + 1) * SUI_SD_PAGE) >= 0;
   return sui_sd_nth(sui_sd_page * SUI_SD_PAGE + item - 1) >= 0;
 }
@@ -2494,7 +2510,7 @@ static void sui_draw_sd_item(int item, bool pressed) {
   if (!sui_sd_item_enabled(item)) return;
   sui_rect_t r; sui_slot_rect(item - 1, &r);
   if (item == 0)     sui_draw_back(pressed, false);
-  else if (item > 6) sui_button(&r, item == 7 ? "Previous" : "Next", false, pressed, sui_focus == item);
+  else if (item > 6) sui_button(&r, item == 8 ? "Next" : sui_sd_state == SDC_BAD_LAYOUT ? "Prepare card" : "Previous", false, pressed, sui_focus == item);
   else sui_draw_cal_cell(item - 1, SDC_ID(sui_sd_nth(sui_sd_page * SUI_SD_PAGE + item - 1)), pressed);
 }
 static void sui_draw_sd_list(void) {
@@ -2502,10 +2518,11 @@ static void sui_draw_sd_list(void) {
   char buf[16]; plot_printf(buf, sizeof buf, "%d of %d", sui_sd_total(), SDC_COUNT);
   sui_draw_header("SD card", buf, false);
   if (sui_sd_total() == 0)
-    sui_text(6, 60, sui_sd_state == SDC_OK ? "No calibrations on this card yet." :
-                    sui_sd_state == SDC_NO_CARD ? "No card found." :
-                    sui_sd_state == SDC_ERROR ? "Can't read this card." :
-                    "No room on this card. Format it as FAT32.", SUI_MUTED, SUI_BG, 1);
+    sui_text(6, 60, sui_sd_text(), SUI_MUTED, SUI_BG, 1);
+  if (sui_sd_state == SDC_BAD_LAYOUT) {
+    sui_text(6, 84, "It can't hold calibrations until it is prepared.", SUI_TEXT, SUI_BG, 1);
+    sui_text(6, 98, "Preparing it erases everything on it.", SUI_RED, SUI_BG, 1);
+  }
   for (int i = 1; i <= 8; i++) sui_draw_sd_item(i, false);
 }
 static void sui_draw_sd_button(bool pressed) {
@@ -2588,7 +2605,7 @@ static void sui_draw_slot_detail(void) {
 // --- confirm: items 0 outside, 1 cancel, 2 confirm --------------------------
 static void sui_draw_confirm_buttons(int pressed) {
   sui_button(&sui_warn_btn[0], "Cancel", false, pressed == 1, sui_focus == 1);
-  sui_button(&sui_warn_btn[1], sui_confirm == CONF_DELETE ? "Delete" : "Replace", true, pressed == 2, sui_focus == 2);
+  sui_button(&sui_warn_btn[1], sui_confirm == CONF_DELETE ? "Delete" : sui_confirm == CONF_PREPARE ? "Erase" : "Replace", true, pressed == 2, sui_focus == 2);
 }
 
 static void sui_draw_confirm(void) {
@@ -2597,6 +2614,16 @@ static void sui_draw_confirm(void) {
   sui_fill(0, SUI_STATUS_H, LCD_WIDTH, LCD_HEIGHT - SUI_STATUS_H, SUI_BG);
   sui_draw_status();
   sui_frame(&sui_warn_box, SUI_PANEL, SUI_RED, 1);
+#ifdef __SD_RAW_CAL__
+  if (sui_confirm == CONF_PREPARE) {
+    static const char *const t[] = {"Everything on the card is erased, files too.", "This cannot be undone.",
+                                    "To use it for files as well, let a computer", "format it afterwards (not repartition it)."};
+    sui_text(SUI_WX, sui_warn_y[0], "Erase the SD card?", SUI_TEXT, SUI_PANEL, 2);
+    for (int i = 0; i < 4; i++) sui_text(SUI_WX, sui_warn_y[1] + 18 * i, t[i], i < 2 ? SUI_RED : SUI_MUTED, SUI_PANEL, 1);
+    sui_draw_confirm_buttons(0);
+    return;
+  }
+#endif
   sui_cal_label(rng, sizeof rng, sui_sel_slot);
   plot_printf(buf, sizeof buf, "%s %s?", sui_confirm == CONF_DELETE ? "Delete" : "Replace", rng);
   sui_text(SUI_WX, sui_warn_y[0], buf, SUI_TEXT, SUI_PANEL, 2);
@@ -2615,6 +2642,19 @@ static void sui_draw_confirm(void) {
     sui_text(SUI_WX, sui_warn_y[1] + 18, "This cannot be undone.", SUI_MUTED, SUI_PANEL, 1);
   sui_draw_confirm_buttons(0);
 }
+
+#ifdef __SD_RAW_CAL__
+static uint8_t sui_prep_from;              // screen that asked to prepare the card: Save or the card's list
+static void sui_prepare_ask(void) { sui_prep_from = sui_screen; sui_confirm = CONF_PREPARE; sui_goto(SUI_CONFIRM); }
+static void sui_prepare_done(bool yes) {
+  if (yes) {
+    if (sdc_prepare() != SDC_OK) ui_message_box("SD CARD", "Not prepared. Try again.", 2000);
+    sui_sd_scan();
+    if (sui_prep_from == SUI_SAVE) sui_slot = sui_default_slot();     // now the card, if that worked
+  }
+  sui_goto(sui_prep_from);
+}
+#endif
 
 static void sui_slot_save_request(void) {
   const properties_t *p = get_properties(sui_sel_slot);
@@ -3325,6 +3365,7 @@ static void sui_activate(int item) {
 #ifdef __SD_RAW_CAL__
     case SUI_SDLIST:
       if (item == 0) sui_goto(SUI_SLOTS);
+      else if (item == 7 && sui_sd_state == SDC_BAD_LAYOUT) sui_prepare_ask();
       else if (item > 6) { sui_sd_page += item == 7 ? -1 : 1; sui_goto(SUI_SDLIST); }
       else { sui_sel_slot = SDC_ID(sui_sd_nth(sui_sd_page * SUI_SD_PAGE + item - 1)); sui_goto(SUI_SLOT); }
       break;
@@ -3341,6 +3382,9 @@ static void sui_activate(int item) {
       else { sui_confirm = CONF_DELETE; sui_goto(SUI_CONFIRM); }
       break;
     case SUI_CONFIRM:
+#ifdef __SD_RAW_CAL__
+      if (sui_confirm == CONF_PREPARE) { sui_prepare_done(item == 2); break; }
+#endif
       if (item == 2) {
         if (sui_confirm == CONF_DELETE) sui_delete_slot(sui_sel_slot);
         else                            sui_save_slot(sui_sel_slot);
@@ -3422,6 +3466,7 @@ static void sui_activate(int item) {
       else if (item == 2) {
         sui_draw_save_controls(2);
 #ifdef __SD_RAW_CAL__
+        if (sui_slot == SUI_TO_SD && sui_sd_k < 0) { sui_prepare_ask(); break; }
         if (sui_slot == SUI_TO_SD) {
           if (sdc_save(sui_sd_k) != SDC_OK) {      // stay here: it can still go to a slot
             ui_message_box("SD CARD", "Not saved. Try a slot.", 2000);
@@ -3438,6 +3483,7 @@ static void sui_activate(int item) {
       else if (item == 3 || item == 4) {
         sui_slot = (sui_slot + (item == 4 ? 1 : SUI_SAVE_CHOICES - 1)) % SUI_SAVE_CHOICES;
         sui_draw_slot();
+        sui_draw_save_controls(0);
       }
       break;
   }

@@ -12,6 +12,7 @@
 #define SDC_FIRST     1024        // first sector used; cards made by any current tool start at 2048 or later
 #define SDC_SECTORS   9           // sectors per calibration: sizeof(properties_t) rounded up
 #define SDC_COUNT     32          // places: 15 bands, All HF, Cable and 15 custom ranges
+#define SDC_PART      8192        // where the partition starts on a card prepared here: 4 MB
 #define SDC_END       (SDC_FIRST + SDC_COUNT * SDC_SECTORS)
 
 enum { SDC_OK = 0, SDC_NO_CARD, SDC_BAD_LAYOUT, SDC_ERROR };
@@ -26,5 +27,12 @@ bool sdc_info(int k, sdc_info_t *o);      // false: empty, or the card can't be 
 int  sdc_save(int k);                     // current_props -> card, then read back and checked
 int  sdc_load(int k);                     // card -> current_props, only after a full check
 int  sdc_delete(int k);
+
+// Lay out a refused card so that it can be used: EVERYTHING ON IT IS LOST. A card that is fine is left alone
+int  sdc_prepare(void);
+// Why the last card was SDC_BAD_LAYOUT
+enum { SDC_WHY_TABLE, SDC_WHY_GPT, SDC_WHY_ROOM };
+extern uint8_t sdc_why;
+uint32_t disk_sectors(void);              // lcd.c
 
 int  sdc_check_mbr(const uint8_t *s);     // SDC_OK when the gap before the first partition is free
