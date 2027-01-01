@@ -1,10 +1,11 @@
 import { useStore, set } from "../store";
 import { FreqInput, Num, Section, Select, Field, Check } from "./inputs";
-import { restartIfRunning, setSegmentedSweep } from "../controller";
+import { restartIfRunning, setSegmentedSweep, sweepRange } from "../controller";
 import { MIN_HZ } from "../lib/protocol";
 import { fmtHz } from "../lib/units";
 import { SweepPlanError, planErrorText } from "../lib/sweepPlan";
 import { maxPointsPerPass, normalPointLimit, segmentPlan, defaultSegment } from "../store";
+import { RangeButtons } from "./RangeButtons";
 import { useT } from "../i18n";
 import { PRESET_RANGES } from "../lib/multiCal";
 
@@ -132,13 +133,9 @@ export function StimulusPanel() {
               : s.points > 1024 && <p className="hint">{t("More than 1024 points are swept in 1024-point segments.")}</p>}
           </Section>
           <Section title="Band presets">
-            <div className="grid3">
-              {s.activeFamily === "nanovna" ? PRESET_RANGES.map((r) => (
-                // The H's own sweep edges, so its calibrations match exactly.
-                <button key={r.id} className={"small" + (s.start === r.start && s.stop === r.stop ? " on" : "")}
-                  onClick={() => apply({ start: r.start, stop: r.stop, points: r.points, sweepMode: "linear" })}
-                  title={`${fmtHz(r.start)} – ${fmtHz(r.stop)}`}>{r.name}</button>
-              )) : BANDS.filter(([, a]) => a < maxHz).map(([name, a, b, exact]) => {
+            {/* The H's own sweep edges, so its calibrations match exactly. */}
+            {s.activeFamily === "nanovna" ? <RangeButtons ranges={PRESET_RANGES} isOn={(r) => s.start === r.start && s.stop === r.stop} onPick={(r) => void sweepRange(r)} /> : <div className="grid3">
+              {BANDS.filter(([, a]) => a < maxHz).map(([name, a, b, exact]) => {
                 // Rated end (what "Full range" reaches) versus the entry limit.
                 const limit = exact ? sweepMaxHz : maxHz;
                 const m = exact ? 0 : (b - a) * 0.1;
@@ -150,7 +147,7 @@ export function StimulusPanel() {
                   }} title={`${fmtHz(a)} – ${fmtHz(Math.min(b, limit))}`}>{t(name)}</button>
                 );
               })}
-            </div>
+            </div>}
           </Section>
         </>
       )}

@@ -45,6 +45,10 @@ export function placesFor(range: CalRange, list: HPlaces): HPlace[] {
   return [...card, ...list.places.filter((p) => p.id < SD)];
 }
 
+/** Places that hold a calibration for exactly this range, where the H looks for it. */
+export const storedFor = (range: CalRange, list: HPlaces): HPlace[] =>
+  placesFor(range, list).filter((p) => p.used && p.start === range.start && p.stop === range.stop);
+
 /** A place for each range that replaces nothing, or null where there is none left. */
 export function suggestPlaces(ranges: readonly CalRange[], list: HPlaces): Record<string, number | null> {
   const taken = new Set<number>();

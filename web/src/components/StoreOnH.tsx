@@ -42,7 +42,7 @@ export function StoreOnH({ calSet, onClose }: { calSet: CalSet; onClose: () => v
 
   if (list === "unsupported") return (
     <div className="card">
-      <p className="hint">{t("The firmware on your H can't receive calibrations. That needs a newer NanoVNApe for the NanoVNA-H than V0.1.3.")}</p>
+      <p className="hint">{t("The firmware on your H can't receive calibrations. That needs V0.1.3-sd4 or later.")}</p>
       <button className="small" onClick={onClose}>{t("Close")}</button>
     </div>
   );
