@@ -43,7 +43,7 @@ export function DevicePanel() {
           <div className="kv">
             <span>{t("Model")}</span><span>{s.info.model}</span>
             <span>{t("Hardware rev")}</span><span>{s.info.hardware}</span>
-            <span>{t("Firmware")}</span><span>{s.info.fwMajor}.{s.info.fwMinor}</span>
+            <span>{t("Firmware")}</span><span>{s.info.build ? `NanoVNApe ${s.info.build}` : `${s.info.fwMajor}.${s.info.fwMinor}`}</span>
             <span>{t("Protocol")}</span><span>{s.info.protocol}</span>
             <span>{t("Max points")}</span><span>{s.info.maxPoints}</span>
             <span>{t("Serial")}</span><span style={{ fontFamily: "monospace", fontSize: 11 }}>{s.serial || "—"}</span>
@@ -71,7 +71,8 @@ export function DevicePanel() {
         </div>
         {(!connected || isNanoVNA()) && (
           <div className="row" style={{ marginTop: 6 }}>
-            <button onClick={() => set({ dfuOpen: true })}>{t("nanoVNA firmware update (DFU)")}</button>
+            {(!connected || s.info?.model === "NanoVNA-H") && <button onClick={() => set({ updateOpen: true })}>{t("Update NanoVNA-H firmware")}</button>}
+            <button onClick={() => set({ dfuOpen: true })}>{t("Flash a firmware file (DFU)")}</button>
           </div>
         )}
       </Section>

@@ -10,6 +10,8 @@ export class HSimLink extends LinkBase {
   kind = "Simulator";
   dut: Dut = "antenna";
   file: SimFile | null = null;
+  /** NanoVNApe build it runs. */
+  build = "0.1.3";
   /** Commands received, oldest first (for tests). */
   sent: string[] = [];
   /** Return fewer lines for the next `dropLines` scans (for tests). */
@@ -71,7 +73,7 @@ export class HSimLink extends LinkBase {
     const [name, ...a] = cmd.split(/\s+/);
     switch (name) {
       case "": case "pause": case "resume": case "power": case "time": case "refresh": case "touch": case "release": return [];
-      case "info": return ["Board: NanoVNA-H", "Version: 1.2.52 [p:101, IF:12k, ADC:192k, Lcd:320x240]", "NanoVNApe V0.1.3 (simulated)"];
+      case "info": return ["Board: NanoVNA-H", "Version: 1.2.52 [p:101, IF:12k, ADC:192k, Lcd:320x240]", `NanoVNApe V${this.build} (simulated)`];
       case "version": return ["1.2.52"];
       case "vbat": return ["4012 mV"];
       case "bandwidth":
@@ -136,6 +138,7 @@ export class HSimLink extends LinkBase {
         setTimeout(() => { this.push(new TextEncoder().encode("capture\r\n")); this.push(this.frame()); this.push(new TextEncoder().encode("ch> ")); }, 1);
         continue;
       }
+      if (cmd === "reset dfu") { setTimeout(() => this.markClosed(), 20); return; }
       if (name === "refresh") this.setRefresh(x === "on");
       if (name === "touch" && this.refresh) this.draw("bulk", Math.min(312, Number(x)), Math.min(232, Number(y)), 8, 8, 0xf800);
       const reply = cmd + "\r\n" + this.run(cmd).map((l) => l + "\r\n").join("") + "ch> ";

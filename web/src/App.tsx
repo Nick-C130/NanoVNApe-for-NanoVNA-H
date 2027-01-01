@@ -16,6 +16,7 @@ import { MarkerTable } from "./components/MarkerTable";
 import { LogPanel } from "./components/LogPanel";
 import { FirmwareUpdater } from "./components/FirmwareUpdater";
 import { DfuUpdater } from "./components/DfuUpdater";
+import { UpdateDialog } from "./components/UpdateDialog";
 import { AboutDialog } from "./components/AboutDialog";
 import { ECalPanel } from "./components/ECalPanel";
 import { useT, tr, LANGS } from "./i18n";
@@ -136,6 +137,7 @@ export default function App() {
       </div>
       <FirmwareUpdater />
       <DfuUpdater />
+      <UpdateDialog />
       <AboutDialog />
       <ECalPanel />
     </div>

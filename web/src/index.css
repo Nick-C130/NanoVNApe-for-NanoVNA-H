@@ -315,3 +315,7 @@ table.data th { color: var(--muted); font-weight: 500; }
 .multical { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 6px; }
 .multical th, .multical td { padding: 2px 4px; text-align: center; border-bottom: 1px solid var(--line); }
 .multical tbody th { text-align: left; font-weight: 500; }
+.build-list { display: grid; gap: 6px; margin: 8px 0; }
+.build { display: flex; gap: 8px; align-items: flex-start; padding: 8px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.build small { color: var(--muted); }
+.build em { font-style: normal; font-size: 11px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 8px; }

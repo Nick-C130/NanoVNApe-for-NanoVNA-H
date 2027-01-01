@@ -68,6 +68,8 @@ export interface DeviceInfo {
   fwMajor: number;
   fwMinor: number;
   model: string;
+  /** NanoVNApe build name from the nanoVNA's info text, such as "0.1.3-sd3". */
+  build?: string;
   maxPoints: number;
   minHz: number;
   /** Highest frequency the user may enter by hand. Above the rated band the device may still

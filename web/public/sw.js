@@ -2,7 +2,7 @@
 // The JS/CSS bundles are content-hashed, so cache-first for those is safe; a new deploy
 // ships a new hash and the network-first navigation picks up the fresh index.html.
 
-const CACHE = "webvna-v3";
+const CACHE = "webvna-v4";
 const PRECACHE = [
   "./",
   "./index.html",
@@ -12,6 +12,7 @@ const PRECACHE = [
   "./icon-512.png",
   "./apple-touch-icon.png",
   "./help/index.html",
+  "./firmware/NanoVNApe-H-V0.1.3.bin",
   "./help/help.css?v=1.3.0",
   "./help/manual-en.js?v=1.3.0",
   "./help/manual-zh.js?v=1.3.0",

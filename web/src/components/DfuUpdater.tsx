@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useStore, log, set } from "../store";
 import { connectDfu, disconnectDfu, parseFirmware, flashDfu, type DfuSession, type FirmwareImage } from "../lib/dfu";
+import { sha256, WITHDRAWN } from "../lib/hfirmware";
 import { useT } from "../i18n";
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -44,6 +45,9 @@ export function DfuUpdater() {
     if (!f) return;
     setError(null);
     try {
+      const sum = await sha256(new Uint8Array(await f.arrayBuffer()));
+      const bad = WITHDRAWN.find((w) => w.sha256 === sum);
+      if (bad) throw new Error(t("Build {0} was withdrawn: {1}", bad.version, bad.reason));
       setImage(await parseFirmware(f));
     } catch (e) {
       fail("Firmware file error: {0}", e);
@@ -83,6 +87,8 @@ export function DfuUpdater() {
       <div className="card firmware-card">
         <h3>⚡ {t("nanoVNA firmware update (DFU)")}</h3>
         <p className="hint">{t("Requires a WinUSB driver. If the device uses the STTub30 driver, replace it with WinUSB (e.g. Zadig) first.")}</p>
+
+        <p className="hint">{t("A NanoVNA-H backup is 128 KB and also replaces the calibrations and settings on the H.")}</p>
 
         {error && <p className="hint err-text">{error}</p>}
 

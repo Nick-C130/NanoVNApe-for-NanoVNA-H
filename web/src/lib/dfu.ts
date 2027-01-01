@@ -1,6 +1,7 @@
 // STM32 DFU (DfuSe) firmware flashing over WebUSB, ported from DiSlord's WebUSB DFU Flasher.
 // The nanoVNA-H / nanoVNA-H4 enter their STM32 system bootloader, which enumerates as a
 // DFU-class USB device (VID 0x0483) — a completely separate device from the CDC serial one.
+import { H_CODE_SIZE, H_FLASH_SIZE, H_PAGE, padToPages, samePage, updateModeReachable, writeOrder } from "./hfirmware";
 
 export interface DfuBlock { address: number; data: Uint8Array }
 export interface DfuTarget { altSetting: number; name: string; blocks: DfuBlock[] }
@@ -47,13 +48,23 @@ function statusText(status: number): string {
 
 /* ---------------------------------------------------------------- USB helpers */
 
+/** WebUSB transfers have no timeout of their own: a wedged bootloader would leave the page waiting for good. */
+async function answered<T extends { status?: USBTransferStatus }>(transfer: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const r = await Promise.race([transfer, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("The bootloader stopped answering.")), 8000); })]);
+    // A refused request (stall) resolves normally; only `status` tells.
+    if (r.status !== "ok") throw new Error(`The bootloader refused a request (${r.status}).`);
+    return r;
+  } catch (e) { transfer.catch(() => undefined); throw e; } finally { clearTimeout(timer); }
+}
 async function ctrlIn(dev: USBDevice, setup: USBControlTransferParameters, length: number): Promise<Uint8Array> {
-  const r = await dev.controlTransferIn(setup, length);
+  const r = await answered(dev.controlTransferIn(setup, length));
   if (!r.data) return new Uint8Array(0);
   return new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength);
 }
 async function ctrlOut(dev: USBDevice, setup: USBControlTransferParameters, data?: Uint8Array) {
-  await dev.controlTransferOut(setup, data as BufferSource);
+  await answered(dev.controlTransferOut(setup, data as BufferSource));
 }
 
 function getU16(d: Uint8Array, o: number) { return d[o] | (d[o + 1] << 8); }
@@ -86,9 +97,9 @@ async function dfuAbort(s: DfuSession) {
 
 /* ---------------------------------------------------------------- state machine */
 
-/** Poll GETSTATUS immediately instead of sleeping the reported bwPollTimeout (dfu-util's ":fast"
- * mode): the STM32F072 reports timeouts that make a flash take minutes. A stalled status request is
- * retried a few times, and a deadline still stops an endless loop on a wedged device. */
+/** While the bootloader is busy, wait the time it asks for, but at most 100 ms: the STM32F072 reports
+ * timeouts that make a flash take minutes, and erasing or writing a page takes less than that. A stalled
+ * status request is retried a few times, and a deadline still stops an endless loop on a wedged device. */
 async function waitForState(s: DfuSession, targetStates: number[]) {
   const deadline = Date.now() + 10000;
   let failures = 0;
@@ -105,18 +116,17 @@ async function waitForState(s: DfuSession, targetStates: number[]) {
       continue;
     }
     if (st.bStatus !== 0) {
-      if (st.bState === DFU_STATE.dfuError) { try { await dfuClearStatus(s); } catch { /* ignore */ } continue; }
+      // The operation just asked for failed. Clear the error for the next attempt, but report it.
+      if (st.bState === DFU_STATE.dfuError) { try { await dfuClearStatus(s); } catch { /* ignore */ } }
       throw new Error(`Bootloader: ${statusText(st.bStatus)}.`);
     }
     if (targetStates.includes(st.bState)) return st;
-    await sleep(1);
+    await sleep(st.bState === DFU_STATE.dnbusy ? Math.min(Math.max(st.bwPollTimeout, 1), 100) : 1);
   }
 }
 const waitForUploadIdle = (s: DfuSession) => waitForState(s, [DFU_STATE.dfuIdle, 9]);
 async function waitForBusy(s: DfuSession) {
-  let st = await waitForState(s, [DFU_STATE.dfuIdle, DFU_STATE.dnbusy, DFU_STATE.dnloadIdle, 9]);
-  if (st.bState === DFU_STATE.dnbusy) st = await waitForState(s, [DFU_STATE.dfuIdle, DFU_STATE.dnloadIdle, 9]);
-  return st;
+  return waitForState(s, [DFU_STATE.dfuIdle, DFU_STATE.dnloadIdle, 9]);
 }
 /** Wait until the bootloader is idle: clear an error and abort leftover states, but never ABORT an
  * erase or write that is still in progress — on the STM32F072 that wedges the bootloader in
@@ -201,7 +211,10 @@ function parseMemorySegment(name: string, altSetting: number): { alt: number; re
 
 export async function connectDfu(): Promise<DfuSession> {
   if (!("usb" in navigator)) throw new Error("WebUSB isn't available in this browser.");
-  const device = await navigator.usb.requestDevice({ filters: [{ vendorId: 0x0483 }, { vendorId: 0x2e3c }] });
+  return openDfu(await navigator.usb.requestDevice({ filters: [{ vendorId: 0x0483 }, { vendorId: 0x2e3c }] }));
+}
+
+export async function openDfu(device: USBDevice): Promise<DfuSession> {
   try {
     await device.open();
   } catch (e) {
@@ -358,6 +371,7 @@ export async function flashDfu(
     if (!(s.dfuAttributes & 0x02)) return; // upload unsupported
     for (const block of target.blocks) {
       await dfuseSetAddress(s, block.address);
+      await resetToIdle(s); // setting the address leaves dfuDNLOAD-IDLE, where UPLOAD is refused
       const data = block.data;
       const read = new Uint8Array(data.length);
       for (let blockNo = 0, offset = 0; offset < data.length; blockNo++) {
@@ -406,4 +420,107 @@ export async function flashDfu(
     done += summ;
   }
   if (opts.reset) await reset();
+}
+
+/* ---------------------------------------------------------------- NanoVNA-H update */
+
+/** Why an update stopped, and what that means for the H. */
+export class UpdateError extends Error {
+  /** Something on the H was changed. */
+  readonly wrote: boolean;
+  /** Update mode can still be reached with the jog switch after switching off. */
+  readonly jogWorks: boolean;
+  constructor(message: string, wrote: boolean, jogWorks: boolean) {
+    super(message); this.name = "UpdateError"; this.wrote = wrote; this.jogWorks = jogWorks;
+  }
+}
+
+/** Refuse anything whose flash isn't laid out as on the NanoVNA-H (the H4's bootloader has the same USB id). */
+function requireH(s: DfuSession) {
+  const flash = s.segments.find((x) => x.alt === 0)?.regions ?? [];
+  const r = flash[0];
+  if (flash.length !== 1 || r.start !== FLASH_ADDR || r.end !== FLASH_ADDR + H_FLASH_SIZE - 1 || r.sectorSize !== H_PAGE || !r.erasable || !r.writable) {
+    throw new Error("This is not a NanoVNA-H: its memory is laid out differently.");
+  }
+  if (s.dfuTransferSize < H_PAGE || (s.dfuAttributes & 3) !== 3) throw new Error("This bootloader can't be read back, so an update can't be checked.");
+}
+
+async function readFlash(s: DfuSession, offset: number, length: number, onProgress?: (p: number) => void): Promise<Uint8Array> {
+  const out = new Uint8Array(length);
+  await dfuseSetAddress(s, FLASH_ADDR + offset);
+  await resetToIdle(s);
+  for (let at = 0, block = 2; at < length; block++) {
+    const n = Math.min(H_PAGE, length - at);
+    const chunk = await dfuUpload(s, block, n);
+    if (chunk.length !== n) throw new Error("The bootloader sent less than was asked for.");
+    out.set(chunk, at);
+    at += n;
+    onProgress?.(at / length);
+  }
+  await resetToIdle(s);
+  return out;
+}
+
+export type UpdateStage = "backup" | "write" | "check";
+
+/**
+ * Update a NanoVNA-H: read everything, write only the pages that differ, read them back, and compare the
+ * calibrations and settings with the first reading. The bootloader is left idle: the H has to be switched
+ * off and on, because on the real one the "leave" request gets stuck in dfuMANIFEST.
+ */
+export async function updateH(
+  s: DfuSession, image: Uint8Array,
+  o: { onBackup: (flash: Uint8Array) => void | Promise<void>; onProgress?: (stage: UpdateStage, p: number) => void },
+): Promise<{ written: number; savedKept: boolean }> {
+  let wrote = false, jogWorks = true;
+  try {
+    requireH(s);
+    if (!updateModeReachable(image)) throw new Error("This firmware has no way back to update mode, so it is not written.");
+    await s.device.selectAlternateInterface(s.dfuInterface, 0);
+    await resetToIdle(s);
+    const before = await readFlash(s, 0, H_FLASH_SIZE, (p) => o.onProgress?.("backup", p));
+    await o.onBackup(before);
+    jogWorks = updateModeReachable(before);
+
+    const next = padToPages(image);
+    const { first, last } = writeOrder(before, next);
+    const total = first.length + last.length;
+    let written = 0;
+    const write = async (page: number) => {
+      const at = page * H_PAGE;
+      if (at + H_PAGE > H_CODE_SIZE) throw new Error("The firmware reaches into the calibrations.");
+      wrote = true;
+      await dfuseErasePage(s, FLASH_ADDR + at);
+      await dfuseSetAddress(s, FLASH_ADDR + at);
+      await dfuDownload(s, 2, next.subarray(at, at + H_PAGE));
+      await waitForBusy(s);
+    };
+    /** Write pages in order, read them back, and write any that differ again. */
+    const writeChecked = async (pages: number[]) => {
+      for (const p of pages) { await write(p); o.onProgress?.("write", ++written / total); }
+      for (let attempt = 0; pages.length; attempt++) {
+        await resetToIdle(s);
+        const now = await readFlash(s, 0, next.length);
+        pages = pages.filter((p) => !samePage(now, next, p));
+        if (!pages.length) return;
+        if (attempt === 2) throw new Error("What was written does not read back correctly.");
+        for (const p of pages) await write(p);
+      }
+    };
+    await writeChecked(first);
+    if (last.length) { jogWorks = false; await writeChecked(last); }
+    jogWorks = true;
+
+    o.onProgress?.("check", 0);
+    await resetToIdle(s);
+    const after = await readFlash(s, 0, H_FLASH_SIZE, (p) => o.onProgress?.("check", p));
+    for (let p = 0; p * H_PAGE < next.length; p++) {
+      if (!samePage(after, next, p)) { jogWorks = false; throw new Error("What was written does not read back correctly."); }
+    }
+    let savedKept = true;
+    for (let i = H_CODE_SIZE; i < H_FLASH_SIZE; i++) if (after[i] !== before[i]) { savedKept = false; break; }
+    return { written: total, savedKept };
+  } catch (e) {
+    throw new UpdateError(e instanceof Error ? e.message : String(e), wrote, jogWorks);
+  }
 }

@@ -2,9 +2,9 @@ name: Web app
 on:
   push:
     branches: [main]
-    paths: ["web/**", ".github/workflows/web.yml"]
+    paths: ["web/**", "firmware-builds.json", ".github/workflows/web.yml"]
   pull_request:
-    paths: ["web/**", ".github/workflows/web.yml"]
+    paths: ["web/**", "firmware-builds.json", ".github/workflows/web.yml"]
   workflow_dispatch:
 permissions:
   contents: read
