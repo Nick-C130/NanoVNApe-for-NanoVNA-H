@@ -1,7 +1,7 @@
 // STM32 DFU (DfuSe) firmware flashing over WebUSB, ported from DiSlord's WebUSB DFU Flasher.
 // The nanoVNA-H / nanoVNA-H4 enter their STM32 system bootloader, which enumerates as a
 // DFU-class USB device (VID 0x0483) — a completely separate device from the CDC serial one.
-import { H_CODE_SIZE, H_FLASH_SIZE, H_PAGE, padToPages, samePage, updateModeReachable, writeOrder } from "./hfirmware";
+import { H_CODE_SIZE, H_FLASH_SIZE, H_PAGE, padToPages, samePage, startWhole, updateModeReachable, writeOrder } from "./hfirmware";
 
 export interface DfuBlock { address: number; data: Uint8Array }
 export interface DfuTarget { altSetting: number; name: string; blocks: DfuBlock[] }
@@ -22,6 +22,8 @@ export interface DfuSession {
   dfuTransferSize: number;
   dfuVersion: number;
   segments: { alt: number; regions: Region[] }[];
+  /** Longest wait the bootloader asked for, in ms. */
+  longestWait: number;
 }
 
 const DFU_DNLOAD = 1, DFU_UPLOAD = 2, DFU_GETSTATUS = 3,
@@ -97,18 +99,22 @@ async function dfuAbort(s: DfuSession) {
 
 /* ---------------------------------------------------------------- state machine */
 
-/** While the bootloader is busy, wait the time it asks for, but at most 100 ms: the STM32F072 reports
- * timeouts that make a flash take minutes, and erasing or writing a page takes less than that. A stalled
- * status request is retried a few times, and a deadline still stops an endless loop on a wedged device. */
+/** How long to go on asking, on top of the longest wait the bootloader asked for. */
+const PATIENCE_MS = 15000;
+/** Never give up on fewer answers than this: a browser can hold a page's timers back for a long time. */
+const MIN_ANSWERS = 10;
+
+/** While the bootloader is busy, wait the full time it asks for before asking again, as dfu-util does. A stalled
+ * status request is retried a few times, and a limit still stops an endless loop on a wedged device. */
 async function waitForState(s: DfuSession, targetStates: number[]) {
-  const deadline = Date.now() + 10000;
-  let failures = 0;
+  const t0 = Date.now();
+  let failures = 0, answers = 0, asked = 0;
   for (;;) {
-    if (Date.now() > deadline) throw new Error(`Timeout waiting for DFU state [${targetStates.join(",")}]`);
     let st;
     try {
       st = await dfuGetStatus(s);
       failures = 0;
+      answers++;
     } catch {
       // A rebooted or unplugged device never answers again: fail fast instead of polling for ~15 s.
       if (++failures >= 3) throw new Error("The DFU device stopped responding (it probably rebooted).");
@@ -121,7 +127,14 @@ async function waitForState(s: DfuSession, targetStates: number[]) {
       throw new Error(`Bootloader: ${statusText(st.bStatus)}.`);
     }
     if (targetStates.includes(st.bState)) return st;
-    await sleep(st.bState === DFU_STATE.dnbusy ? Math.min(Math.max(st.bwPollTimeout, 1), 100) : 1);
+    const took = Date.now() - t0;
+    if (took > PATIENCE_MS + asked && answers >= MIN_ANSWERS) {
+      throw new Error(`The bootloader did not finish (state ${st.bState}, ${answers} answers in ${Math.round(took / 1000)} s, last asked to wait ${st.bwPollTimeout} ms).`);
+    }
+    const wait = st.bState === DFU_STATE.dnbusy ? Math.min(Math.max(st.bwPollTimeout, 1), 30000) : 2;
+    s.longestWait = Math.max(s.longestWait, st.bwPollTimeout);
+    asked = Math.max(asked, wait);
+    await sleep(wait);
   }
 }
 const waitForUploadIdle = (s: DfuSession) => waitForState(s, [DFU_STATE.dfuIdle, 9]);
@@ -133,11 +146,11 @@ async function waitForBusy(s: DfuSession) {
  * dfuDNBUSY until a power cycle. Wait for it instead. */
 async function resetToIdle(s: DfuSession) {
   const deadline = Date.now() + 10000;
-  let failures = 0, aborted = false;
+  let failures = 0, aborted = false, answers = 0;
   for (;;) {
-    if (Date.now() > deadline) throw new Error("The bootloader does not return to idle (unplug and re-plug it if the update does not finish).");
+    if (Date.now() > deadline && answers >= MIN_ANSWERS) throw new Error("The bootloader does not return to idle (unplug and re-plug it if the update does not finish).");
     let st;
-    try { st = await dfuGetStatus(s); failures = 0; }
+    try { st = await dfuGetStatus(s); failures = 0; answers++; }
     catch (e) {
       if (++failures >= 3) throw e;
       await sleep(20);
@@ -249,7 +262,7 @@ export async function openDfu(device: USBDevice): Promise<DfuSession> {
   } catch {
     throw new Error("WebUSB couldn't claim the DFU interface. This device is using the STTub30 driver — replace it with WinUSB (e.g. Zadig) so Chrome can access it.");
   }
-  const session: DfuSession = { device, dfuInterface, dfuAttributes, dfuTransferSize, dfuVersion, segments };
+  const session: DfuSession = { device, dfuInterface, dfuAttributes, dfuTransferSize, dfuVersion, segments, longestWait: 0 };
   await resetToIdle(session);
   return session;
 }
@@ -463,64 +476,141 @@ async function readFlash(s: DfuSession, offset: number, length: number, onProgre
 
 export type UpdateStage = "backup" | "write" | "check";
 
+/** Close and open the device again. On the real H this freed a bootloader that no longer finished an operation. */
+async function reopen(s: DfuSession): Promise<DfuSession> {
+  await disconnectDfu(s);
+  const next = await openDfu(s.device);
+  requireH(next);
+  await next.device.selectAlternateInterface(next.dfuInterface, 0);
+  await resetToIdle(next);
+  next.longestWait = s.longestWait;
+  return next;
+}
+
+async function writePage(s: DfuSession, page: number, data: Uint8Array) {
+  const at = page * H_PAGE;
+  if (at + H_PAGE > H_CODE_SIZE) throw new Error("The firmware reaches into the calibrations.");
+  await dfuseErasePage(s, FLASH_ADDR + at);
+  await dfuseSetAddress(s, FLASH_ADDR + at);
+  await dfuDownload(s, 2, data);
+  await waitForBusy(s);
+}
+
+/** Times to reconnect and carry on by itself before asking the user. */
+const RETRIES = 4;
+
+interface Hooks { onRetry?: (attempt: number, reason: string) => void; retryDelayMs?: number }
+
 /**
  * Update a NanoVNA-H: read everything, write only the pages that differ, read them back, and compare the
- * calibrations and settings with the first reading. The bootloader is left idle: the H has to be switched
- * off and on, because on the real one the "leave" request gets stuck in dfuMANIFEST.
+ * calibrations and settings with the first reading. When a step fails, reconnect, read again and carry on with what
+ * is still missing. The bootloader is left idle: the H has to be switched off and on, because on the real one the
+ * "leave" request gets stuck in dfuMANIFEST.
  */
 export async function updateH(
   s: DfuSession, image: Uint8Array,
-  o: { onBackup: (flash: Uint8Array) => void | Promise<void>; onProgress?: (stage: UpdateStage, p: number) => void },
-): Promise<{ written: number; savedKept: boolean }> {
-  let wrote = false, jogWorks = true;
+  o: Hooks & { onBackup: (flash: Uint8Array) => void | Promise<void>; onProgress?: (stage: UpdateStage, p: number) => void },
+): Promise<{ written: number; savedKept: boolean; retries: number; longestWait: number }> {
+  let wrote = false, jogWorks = true, retries = 0;
+  /** Run `work`; when it fails, reconnect and run it again. */
+  const persist = async <T>(work: (again: boolean) => Promise<T>): Promise<T> => {
+    for (let again = false; ; again = true) {
+      try {
+        if (again) s = await reopen(s);
+        return await work(again);
+      } catch (e) {
+        if (retries === RETRIES) throw e;
+        retries++;
+        o.onRetry?.(retries, e instanceof Error ? e.message : String(e));
+        await sleep((o.retryDelayMs ?? 1000) * retries);
+      }
+    }
+  };
   try {
     requireH(s);
     if (!updateModeReachable(image)) throw new Error("This firmware has no way back to update mode, so it is not written.");
-    await s.device.selectAlternateInterface(s.dfuInterface, 0);
-    await resetToIdle(s);
-    const before = await readFlash(s, 0, H_FLASH_SIZE, (p) => o.onProgress?.("backup", p));
-    await o.onBackup(before);
+    const before = await persist(async () => {
+      await s.device.selectAlternateInterface(s.dfuInterface, 0);
+      await resetToIdle(s);
+      return readFlash(s, 0, H_FLASH_SIZE, (p) => o.onProgress?.("backup", p));
+    });
     jogWorks = updateModeReachable(before);
+    await o.onBackup(before);
 
     const next = padToPages(image);
-    const { first, last } = writeOrder(before, next);
-    const total = first.length + last.length;
-    let written = 0;
-    const write = async (page: number) => {
-      const at = page * H_PAGE;
-      if (at + H_PAGE > H_CODE_SIZE) throw new Error("The firmware reaches into the calibrations.");
-      wrote = true;
-      await dfuseErasePage(s, FLASH_ADDR + at);
-      await dfuseSetAddress(s, FLASH_ADDR + at);
-      await dfuDownload(s, 2, next.subarray(at, at + H_PAGE));
-      await waitForBusy(s);
-    };
+    const written = new Set<number>();
+    const total = Math.max(1, writeOrder(before, next).first.length + writeOrder(before, next).last.length);
     /** Write pages in order, read them back, and write any that differ again. */
     const writeChecked = async (pages: number[]) => {
-      for (const p of pages) { await write(p); o.onProgress?.("write", ++written / total); }
       for (let attempt = 0; pages.length; attempt++) {
+        if (attempt === 3) throw new Error("What was written does not read back correctly.");
+        for (const p of pages) {
+          wrote = true;
+          await writePage(s, p, next.subarray(p * H_PAGE, (p + 1) * H_PAGE));
+          written.add(p);
+          o.onProgress?.("write", Math.min(1, written.size / total));
+        }
         await resetToIdle(s);
         const now = await readFlash(s, 0, next.length);
         pages = pages.filter((p) => !samePage(now, next, p));
-        if (!pages.length) return;
-        if (attempt === 2) throw new Error("What was written does not read back correctly.");
-        for (const p of pages) await write(p);
       }
     };
-    await writeChecked(first);
-    if (last.length) { jogWorks = false; await writeChecked(last); }
-    jogWorks = true;
+    return await persist(async (again) => {
+      let now = before;
+      if (again) {
+        now = await readFlash(s, 0, H_FLASH_SIZE);
+        jogWorks = startWhole(now, before) || startWhole(now, next);
+      }
+      const { first, last } = writeOrder(before, next, now);
+      await writeChecked(first);
+      if (last.length) { jogWorks = false; await writeChecked(last); }
 
-    o.onProgress?.("check", 0);
-    await resetToIdle(s);
-    const after = await readFlash(s, 0, H_FLASH_SIZE, (p) => o.onProgress?.("check", p));
-    for (let p = 0; p * H_PAGE < next.length; p++) {
-      if (!samePage(after, next, p)) { jogWorks = false; throw new Error("What was written does not read back correctly."); }
-    }
-    let savedKept = true;
-    for (let i = H_CODE_SIZE; i < H_FLASH_SIZE; i++) if (after[i] !== before[i]) { savedKept = false; break; }
-    return { written: total, savedKept };
+      o.onProgress?.("check", 0);
+      await resetToIdle(s);
+      const after = await readFlash(s, 0, H_FLASH_SIZE, (p) => o.onProgress?.("check", p));
+      for (let p = 0; p * H_PAGE < next.length; p++) if (!samePage(after, next, p)) throw new Error("What was written does not read back correctly.");
+      let savedKept = true;
+      for (let i = H_CODE_SIZE; i < H_FLASH_SIZE; i++) if (after[i] !== before[i]) { savedKept = false; break; }
+      return { written: written.size, savedKept, retries, longestWait: s.longestWait };
+    });
   } catch (e) {
     throw new UpdateError(e instanceof Error ? e.message : String(e), wrote, jogWorks);
   }
+}
+
+/** The last page before the calibrations. No build reaches it, so it can be written without any risk to the H. */
+const SPARE_PAGE = H_CODE_SIZE / H_PAGE - 1;
+
+/**
+ * Erase, write and read back the one unused page `cycles` times, about as many writes as an update, and leave it
+ * blank again. Tries the real write path without touching the firmware or the calibrations.
+ */
+export async function testWriting(
+  s: DfuSession, cycles: number, o: Hooks & { onProgress?: (p: number) => void } = {},
+): Promise<{ retries: number; longestWait: number }> {
+  requireH(s);
+  await s.device.selectAlternateInterface(s.dfuInterface, 0);
+  await resetToIdle(s);
+  const blank = new Uint8Array(H_PAGE).fill(0xff);
+  const was = await readFlash(s, SPARE_PAGE * H_PAGE, H_PAGE);
+  // Left over from a test that was cut off, or blank. Anything else may be in use.
+  if (!was.every((b) => b === 0xff || b === 0x5a || b === 0xa5)) throw new Error("The page for the test is not empty, so the test was not run.");
+  let retries = 0;
+  for (let i = 0; i <= cycles; ) {
+    const data = i === cycles ? blank : new Uint8Array(H_PAGE).fill(i & 1 ? 0x5a : 0xa5);
+    try {
+      await writePage(s, SPARE_PAGE, data);
+      await resetToIdle(s);
+      if (!samePage(await readFlash(s, SPARE_PAGE * H_PAGE, H_PAGE), data, 0)) throw new Error("What was written does not read back correctly.");
+      i++;
+      o.onProgress?.(i / (cycles + 1));
+    } catch (e) {
+      if (retries === RETRIES) throw e;
+      retries++;
+      o.onRetry?.(retries, e instanceof Error ? e.message : String(e));
+      await sleep((o.retryDelayMs ?? 1000) * retries);
+      s = await reopen(s);
+    }
+  }
+  return { retries, longestWait: s.longestWait };
 }
