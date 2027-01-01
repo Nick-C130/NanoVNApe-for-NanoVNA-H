@@ -20,23 +20,29 @@ export interface CalRange {
   points: number;
 }
 
-/** Band edges from sui_bands[] in NanoVNApe for NanoVNA H V0.1.3 (simple_ui.c). */
-export const H_BANDS: readonly { name: string; lo: number; hi: number }[] = [
-  { name: "160m", lo: 1_800_000, hi: 2_000_000 },
-  { name: "80m", lo: 3_500_000, hi: 4_000_000 },
-  { name: "60m", lo: 5_330_000, hi: 5_405_000 },
-  { name: "40m", lo: 7_000_000, hi: 7_300_000 },
-  { name: "30m", lo: 10_100_000, hi: 10_150_000 },
-  { name: "20m", lo: 14_000_000, hi: 14_350_000 },
-  { name: "17m", lo: 18_068_000, hi: 18_168_000 },
-  { name: "15m", lo: 21_000_000, hi: 21_450_000 },
-  { name: "12m", lo: 24_890_000, hi: 24_990_000 },
-  { name: "10m", lo: 28_000_000, hi: 29_700_000 },
-  { name: "6m", lo: 50_000_000, hi: 54_000_000 },
-  { name: "2m", lo: 144_000_000, hi: 148_000_000 },
-  { name: "1.25m", lo: 222_000_000, hi: 225_000_000 },
-  { name: "70cm", lo: 420_000_000, hi: 450_000_000 },
-  { name: "23cm", lo: 1_240_000_000, hi: 1_300_000_000 },
+/**
+ * Band edges from sui_bands[] in NanoVNApe for NanoVNA H (simple_ui.c), by frequency. `place` is the band's own
+ * place on the SD card (firmware/XCAL.md). The H has those at 132 and up from V0.1.3-sd7 on.
+ */
+export const H_BANDS: readonly { name: string; lo: number; hi: number; place: number }[] = [
+  { name: "160m", lo: 1_800_000, hi: 2_000_000, place: 100 },
+  { name: "80m", lo: 3_500_000, hi: 4_000_000, place: 101 },
+  { name: "60m", lo: 5_330_000, hi: 5_405_000, place: 102 },
+  { name: "40m", lo: 7_000_000, hi: 7_300_000, place: 103 },
+  { name: "30m", lo: 10_100_000, hi: 10_150_000, place: 104 },
+  { name: "20m", lo: 14_000_000, hi: 14_350_000, place: 105 },
+  { name: "17m", lo: 18_068_000, hi: 18_168_000, place: 106 },
+  { name: "15m", lo: 21_000_000, hi: 21_450_000, place: 107 },
+  { name: "12m", lo: 24_890_000, hi: 24_990_000, place: 108 },
+  { name: "10m", lo: 28_000_000, hi: 29_700_000, place: 109 },
+  { name: "6m", lo: 50_000_000, hi: 54_000_000, place: 110 },
+  { name: "2m", lo: 144_000_000, hi: 148_000_000, place: 111 },
+  { name: "Marine", lo: 156_000_000, hi: 162_050_000, place: 132 },
+  { name: "1.25m", lo: 222_000_000, hi: 225_000_000, place: 112 },
+  { name: "70cm", lo: 420_000_000, hi: 450_000_000, place: 113 },
+  { name: "UHF CB", lo: 476_412_500, hi: 477_412_500, place: 133 },
+  { name: "915", lo: 915_000_000, hi: 928_000_000, place: 134 },
+  { name: "23cm", lo: 1_240_000_000, hi: 1_300_000_000, place: 114 },
 ];
 
 /** Same integer arithmetic as sui_band_sweep(): the band plus a 1/6-span margin each side. */

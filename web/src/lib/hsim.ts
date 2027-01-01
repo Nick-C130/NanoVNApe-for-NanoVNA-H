@@ -47,7 +47,7 @@ export class HSimLink extends LinkBase {
   private xcal(a: string[]): string[] {
     if (a[0] === "list") {
       const line = (id: number) => { const c = this.cals.get(id); return c ? `${id} ${c.f0} ${c.f1} ${MAX_POINTS} ${c.status}` : `${id} 0 0 0 0`; };
-      return ["sd 0", ...Array.from({ length: 5 }, (_, i) => line(i)), ...Array.from({ length: 32 }, (_, i) => line(100 + i))];
+      return ["sd 0", ...Array.from({ length: 5 }, (_, i) => line(i)), ...Array.from({ length: 35 }, (_, i) => line(100 + i))];
     }
     if (a[0] === "begin") { this.incoming = { f0: Number(a[1]), f1: Number(a[2]), rows: new Map() }; return ["ok"]; }
     const inc = this.incoming;

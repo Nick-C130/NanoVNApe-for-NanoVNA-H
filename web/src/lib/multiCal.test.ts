@@ -21,7 +21,7 @@ describe("ranges", () => {
   it("uses the H's own sweep edges, including truncated margins", () => {
     expect(band("40m")).toMatchObject({ start: 6_950_000, stop: 7_350_000, points: 101 });
     expect(band("30m")).toMatchObject({ start: 10_091_667, stop: 10_158_333 });
-    expect(PRESET_RANGES).toHaveLength(17);
+    expect(PRESET_RANGES).toHaveLength(20);
   });
 });
 
