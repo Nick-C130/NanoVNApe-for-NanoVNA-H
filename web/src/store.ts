@@ -185,6 +185,8 @@ export interface State {
   calInterp: boolean;
   /** The device locked up (as opposed to being unplugged) and has not been reconnected yet. */
   stalled: boolean;
+  /** What the device was doing when it stopped answering. */
+  stalledAt: string;
   /** Size of the H's screen while it is being mirrored (null = off). */
   liveScreen: { width: number; height: number } | null;
   /** Calibrations stored on the H itself (null = not read). */
@@ -257,7 +259,7 @@ export const initialState: State = {
   status: "disconnected", linkKind: "", offerUsb: false, bootloader: false, firmwareOpen: false, firmwareLibre: false, firmwareMismatch: false, firmwareOk: null, firmwareDeviceGone: false, firmwareMessage: "", flashing: false, flashProgress: 0, dfuOpen: false, updateOpen: false, aboutOpen: false, ecalOpen: false, info: null, serial: "", vbat: null, simDut: "antenna", simFile: null,
   start: 10e6, stop: 900e6, points: 201, sweepMode: "linear", cwFreq: 435e6, startContinuous: false, segmentedSweep: false, segments: [], dataPlan: [], swAverage: 1, ifAverage: 1, nanoIfbw: 1000, libreIfbw: 1000, librePower: -10, libreTemperature: null, powerHf: 3, powerLf: 1, power: 255, channelsMode: 0, deviceCal: false,
   running: false, continuous: false, progress: 0, sweepCount: 0, lastSweepMs: 0, raw: [], data: [], frozen: false,
-  calWork: { freqs: null, meas: {}, thru11: null }, cal: null, terms: null, calInterp: false, stalled: false, liveScreen: null, hStored: null, calSetsRev: 0, multiCal: null, calSetId: null, calSetWide: null, calEnabled: true, kit: IDEAL_KIT, enhancedResponse: false, correction: NO_CORRECTION,
+  calWork: { freqs: null, meas: {}, thru11: null }, cal: null, terms: null, calInterp: false, stalled: false, stalledAt: "", liveScreen: null, hStored: null, calSetsRev: 0, multiCal: null, calSetId: null, calSetWide: null, calEnabled: true, kit: IDEAL_KIT, enhancedResponse: false, correction: NO_CORRECTION,
   traces: defaultTraces(), activeTrace: 0, memories: {}, refs: [], markers: defaultMarkers(), activeMarker: 0, deltaRef: null,
   tdr: DEFAULT_TDR, smithAdmittance: false, smithReadout: "rlc", charts: defaultCharts(), maximizedChart: null, layout2: "lr", layout3: "top2", layout4: "grid2", chartLayout: "lr", showLog: false, measure: "off", measureVf: 0.66,
   limit: { enabled: false, trace: 0, upper: [], lower: [] },

@@ -43,6 +43,7 @@ export default function App() {
   const maximizedChart = useStore((s) => s.maximizedChart);
   const chartLayout = useStore((s) => s.chartLayout);
   const stalled = useStore((s) => s.stalled);
+  const stalledAt = useStore((s) => s.stalledAt);
   const live = useStore((s) => s.liveScreen);
   const showLog = useStore((s) => s.showLog);
   const markers = useStore((s) => s.markers);
@@ -85,7 +86,7 @@ export default function App() {
   return (
     <div className="app">
       <Toolbar onMenu={() => setDrawer((d) => !d)} menuOpen={drawer} onCalibrate={() => openTab("cal")} />
-      {stalled && <p className="stalled" role="alert">{t("The NanoVNA stopped answering. Switch it off and on, then press Connect if it does not reconnect by itself. Calibration readings already taken are kept.")}</p>}
+      {stalled && <p className="stalled" role="alert">{t("The NanoVNA stopped answering. Switch it off and on, then press Connect if it does not reconnect by itself. Calibration readings already taken are kept.")}{stalledAt && <small>{t("Details")}: {stalledAt}</small>}</p>}
       <div className="body"
         onTouchStart={(e) => { const p = e.touches[0]; if (p && window.matchMedia("(max-width: 800px)").matches) touchStart.current = { x: p.clientX, y: p.clientY }; }}
         onTouchEnd={(e) => {

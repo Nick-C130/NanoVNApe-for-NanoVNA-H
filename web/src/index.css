@@ -328,3 +328,4 @@ button .mark { margin-left: 4px; }
 .build em { font-style: normal; font-size: 11px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 8px; }
 .build-test { padding: 8px; margin: 8px 0; border: 1px solid var(--warn); border-radius: 6px; }
 .build-test p { margin-top: 0; }
+.stalled small { display: block; margin-top: 4px; font-family: monospace; overflow-wrap: anywhere; }

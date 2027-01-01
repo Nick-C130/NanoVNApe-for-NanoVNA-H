@@ -71,9 +71,9 @@ function connectionLost(l: LinkBase) {
 function handleStall(e: unknown): boolean {
   if (!(e instanceof DeviceStalledError)) return false;
   if (link) {
-    log(tr("The device stopped answering. Switch it off and on."), "error");
+    log(tr("The device stopped answering. Switch it off and on.") + (e.at && ` [${e.at}]`), "error");
     connectionLost(link);
-    set({ stalled: true });
+    set({ stalled: true, stalledAt: e.at });
   }
   return true;
 }
@@ -205,7 +205,7 @@ async function attach(l: LinkBase, supplied?: LibreVNA, seq = connectSeq) {
     // The nanoVNA's IF bandwidth lives on the device: adopt what it reports instead of overwriting it.
     if (driver instanceof NanoVNA && driver.ifbw > 0) set({ nanoIfbw: driver.ifbw });
     const boot = info.maxPoints === 0;
-    set({ status: "connected", stalled: false, info, linkKind: l.kind, offerUsb: false, bootloader: boot,
+    set({ status: "connected", stalled: false, stalledAt: "", info, linkKind: l.kind, offerUsb: false, bootloader: boot,
       ...(boot ? { firmwareOpen: true, firmwareLibre: driver instanceof LibreVNA, firmwareMismatch: false, firmwareOk: null, firmwareDeviceGone: false, firmwareMessage: "" } : {}) });
     log(tr("Connected via {0}: {1}, hw rev {2}, firmware {3}.{4}", l.kind, info.model, info.hardware, info.fwMajor, info.fwMinor));
     if (driver instanceof LibreVNA && driver.protocolMismatchInfo) {
@@ -263,7 +263,7 @@ async function attach(l: LinkBase, supplied?: LibreVNA, seq = connectSeq) {
   } catch (e) {
     if (link !== l) return;
     log(tr("Connection failed: {0}", errMsg(e)), "error");
-    if (e instanceof DeviceStalledError) set({ stalled: true });
+    if (e instanceof DeviceStalledError) set({ stalled: true, stalledAt: e.at });
     vna = null;
     link = null;
     clearConnectionState();
@@ -1489,19 +1489,26 @@ export async function storeOnH(setId: string, choice: { rangeId: string; place: 
   if (new Set(choice.map((c) => c.place)).size !== choice.length) throw new Error(tr("Two calibrations go to the same place."));
   const items = choice.map((c) => ({ ...c, item: calSet.items.find((i) => i.range.id === c.rangeId)! }));
   const at = (list: HPlaces, id: number) => JSON.stringify(list.places.find((p) => p.id === id) ?? null);
+  let stored = 0;
   return withIdleH(async (device) => {
     let list = await device.storedCals();
     if (!list || choice.some((c) => at(list!, c.place) !== at(seen, c.place) || at(seen, c.place) === "null")) {
       throw new Error(tr("The H's stored calibrations have changed. Nothing was sent. Check the list again."));
     }
     for (const { rangeId, place, item } of items) {
-      await device.sendCal(item.cal, place, calSet.power, { signal: o.signal, onProgress: (p) => o.onProgress?.(rangeId, p) });
-      list = await device.storedCals();
+      try {
+        await device.sendCal(item.cal, place, calSet.power, { signal: o.signal, onProgress: (p) => o.onProgress?.(rangeId, p) });
+        list = await device.storedCals();
+      } catch (e) {
+        if (e instanceof DeviceStalledError) e.at += `; ${item.cal.name} to ${placeName(place)}, ${stored} of ${items.length} stored before`;
+        throw e;
+      }
       if (vna === device) set({ hStored: list });
       const now = list?.places.find((p) => p.id === place);
       if (!now?.used || now.start !== item.range.start || now.stop !== item.range.stop || now.thru !== !!item.cal.thru) {
         throw new Error(tr("The H did not store \"{0}\" correctly.", item.cal.name));
       }
+      stored++;
       o.onStored?.(rangeId);
       log(tr("Stored on the H: {0} in {1}", item.cal.name, placeName(place)));
     }
