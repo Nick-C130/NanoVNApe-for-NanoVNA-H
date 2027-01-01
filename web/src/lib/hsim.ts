@@ -18,6 +18,8 @@ export class HSimLink extends LinkBase {
   dropLines = 0;
   /** Lock up after this many more scans: no replies, and writes never finish (for tests). */
   stallAfterScans = Infinity;
+  /** Lock up on this command, after echoing it (for tests). */
+  stallOn: RegExp | null = null;
   /** Stored calibrations: place id → range, status and error terms (as sent). All five slots are in use, as on a used H. */
   cals = new Map<number, { f0: number; f1: number; status: number; words: number[] }>(
     [[1800000, 30000000], [6950000, 7350000], [13942000, 14408000], [2000000, 202000000], [143334000, 148666000]]
@@ -132,6 +134,7 @@ export class HSimLink extends LinkBase {
       const cmd = this.line.trim();
       this.line = "";
       this.sent.push(cmd);
+      if (this.stallOn?.test(cmd)) { this.stallAfterScans = -1; this.push(new TextEncoder().encode(cmd + "\r\n")); return; }
       if (cmd.startsWith("scan") && --this.stallAfterScans < 0) return;
       const [name, x, y] = cmd.split(/\s+/);
       if (name === "capture") {
