@@ -1,13 +1,22 @@
 {
   "builds": [
     {
+      "version": "0.1.3-sd7",
+      "file": "V0.1.3-sd7/NanoVNApe for NanoVNA H V0.1.3-sd7.bin",
+      "size": 93816,
+      "sha256": "88b93ee6441cf02a1b23f4bedc9d9c5f89fa5f8401c9c291a290318005c2f33a",
+      "date": "2027-01-01",
+      "test": true,
+      "notes": "Adds VHF marine, UHF CB (Australia) and 915 MHz bands. Calibrations already on the card keep their places. Not yet tried on a real H."
+    },
+    {
       "version": "0.1.3-sd6",
       "file": "V0.1.3-sd6/NanoVNApe for NanoVNA H V0.1.3-sd6.bin",
       "size": 93476,
       "sha256": "2552b352cabfdb3bbfe66332ef29d3157760fde3a5c0ba5c392f36e66d1a80b3",
       "date": "2027-01-01",
       "test": true,
-      "notes": "Meant to fix the freeze when saving to the SD card: every wait has a limit and ends in an error number. Settings has an SD card button. Not yet tried on a real H."
+      "notes": "Fixes the freeze when saving to the SD card. Settings has an SD card button. Installs on a real H, and saving to the card looks good there."
     },
     {
       "version": "0.1.3-sd4",

@@ -13,6 +13,7 @@ Sizes are bytes of `build/H.bin`, arm-none-eabi-gcc 13.2.1.
 | V0.1.3-sd4: calibrations over USB, faster Smith chart | 91,256 | 7,048 |
 | V0.1.3-sd5: prepare a card, checked card transfers | 92,696 | 5,608 |
 | V0.1.3-sd6: card driver with limits and error numbers | 93,476 | 4,828 |
+| V0.1.3-sd7: Marine, UHF CB and 915 bands | 93,816 | 4,488 |
 
 No feature was removed.
 
