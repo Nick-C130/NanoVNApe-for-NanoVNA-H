@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { checkBuild, FALLBACK, H_CODE_SIZE, H_FLASH_SIZE, H_PAGE, identifyFlash, padToPages, parseBuildList, updateModeReachable, WITHDRAWN, writeOrder } from "./hfirmware";
-import { openDfu, updateH, UpdateError } from "./dfu";
+import { openDfu, testWriting, updateH, UpdateError } from "./dfu";
 import { SimBootloader } from "./dfusim";
 
 const root = new URL("../../../", import.meta.url);
@@ -17,7 +17,7 @@ function flashWith(fw: Uint8Array): Uint8Array {
 }
 const run = async (sim: SimBootloader, fw: Uint8Array) => {
   let backup: Uint8Array | null = null;
-  const result = await updateH(await openDfu(sim as unknown as USBDevice), fw, { onBackup: (b) => { backup = b; } });
+  const result = await updateH(await openDfu(sim as unknown as USBDevice), fw, { retryDelayMs: 0, onBackup: (b) => { backup = b; } });
   return { ...result, backup: backup as Uint8Array | null };
 };
 
@@ -94,10 +94,11 @@ describe("updating a simulated H", () => {
     expect(bad.erased).not.toContain(0);
   });
 
-  it("reports a write error from the bootloader", async () => {
+  it("writes again after a write error from the bootloader", async () => {
     const sim = new SimBootloader(flashWith(v013));
     sim.failPage = 30;
-    await expect(run(sim, sd3)).rejects.toThrow("cannot write");
+    expect((await run(sim, sd3)).retries).toBe(1);
+    expect(sim.flash.slice(0, sd3.length)).toEqual(sd3);
   });
 
   it("refuses an H4, and writes nothing if the backup can't be kept", async () => {
@@ -107,5 +108,51 @@ describe("updating a simulated H", () => {
     const sim = new SimBootloader(flashWith(v013));
     await expect(updateH(await openDfu(sim as unknown as USBDevice), sd3, { onBackup: () => { throw new Error("no room"); } })).rejects.toMatchObject({ wrote: false, message: "no room" });
     expect(h4.erased.concat(sim.erased)).toEqual([]);
+  });
+
+  it("gets past a step that never finishes, at any point, by reconnecting", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      for (let n = 0; n < 135; n += 9) { // erase, address and write for each page
+        const sim = new SimBootloader(flashWith(sd3)), before = sim.flash.slice();
+        sim.stickAfter = n;
+        const done = run(sim, v013);
+        let settled = false;
+        done.then(() => { settled = true; }, () => { settled = true; });
+        while (!settled) await vi.advanceTimersByTimeAsync(5000);
+        const r = await done;
+        expect(r.retries).toBe(1);
+        expect(r.savedKept).toBe(true);
+        expect(r.backup).toEqual(before);
+        expect(sim.flash.slice(0, v013.length)).toEqual(v013);
+      }
+    } finally { vi.useRealTimers(); }
+  }, 60000);
+
+  it("survives a page whose timers are held back for a minute", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const sim = new SimBootloader(flashWith(sd3));
+      const original = sim.controlTransferIn.bind(sim);
+      let n = 0;
+      // Every 50th answer, the clock has jumped by the time the page runs again.
+      sim.controlTransferIn = async (a, b) => { const r = await original(a, b); if (++n % 50 === 0) vi.setSystemTime(Date.now() + 60000); return r; };
+      const done = run(sim, v013);
+      let settled = false;
+      done.then(() => { settled = true; }, () => { settled = true; });
+      while (!settled) await vi.advanceTimersByTimeAsync(100);
+      expect((await done).retries).toBe(0);
+    } finally { vi.useRealTimers(); }
+  }, 60000);
+
+  it("the write test only touches the unused page, and leaves it blank", async () => {
+    const sim = new SimBootloader(flashWith(sd3)), before = sim.flash.slice();
+    const r = await testWriting(await openDfu(sim as unknown as USBDevice), 10, { retryDelayMs: 0 });
+    expect(r.retries).toBe(0);
+    expect(new Set(sim.erased)).toEqual(new Set([47]));
+    expect(sim.flash).toEqual(before);
+    sim.flash[47 * H_PAGE] = 1;
+    await expect(testWriting(await openDfu(sim as unknown as USBDevice), 10)).rejects.toThrow("not empty");
+    for (const b of list.builds) expect(b.size).toBeLessThanOrEqual(47 * H_PAGE);
   });
 });

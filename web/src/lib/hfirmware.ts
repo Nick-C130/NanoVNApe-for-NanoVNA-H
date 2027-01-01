@@ -136,14 +136,19 @@ export function samePage(a: Uint8Array, b: Uint8Array, page: number): boolean {
 /**
  * The pages to write, so that a cut-off update can still be repeated. Update mode is entered by the firmware's own
  * start-up code, so a half-written H could otherwise not get back into it. `first` leaves the old start-up code
- * whole; `last` begins with what old and new share, then page 0, which switches to the new start-up code.
+ * whole, unless `now`, the present contents of a partly updated H, already has the rest; `last` begins with what old and new share, then page 0, which switches to the new start-up code.
  */
-export function writeOrder(old: Uint8Array, next: Uint8Array): { first: number[]; last: number[] } {
+export function writeOrder(old: Uint8Array, next: Uint8Array, now = old): { first: number[]; last: number[] } {
   const was = startPages(old), will = startPages(next);
-  const changed = Array.from({ length: next.length / H_PAGE }, (_, p) => p).filter((p) => !samePage(old, next, p));
+  const changed = Array.from({ length: next.length / H_PAGE }, (_, p) => p).filter((p) => !samePage(now, next, p));
   const kept = changed.filter((p) => p && was.has(p));
   return {
     first: changed.filter((p) => p && !was.has(p)),
     last: [...kept.filter((p) => will.has(p)), ...changed.filter((p) => p === 0), ...kept.filter((p) => !will.has(p))],
   };
+}
+
+/** True when everything `image` needs to start into update mode is present in `now`. */
+export function startWhole(now: Uint8Array, image: Uint8Array): boolean {
+  return updateModeReachable(image) && samePage(now, image, 0) && [...startPages(image)].every((p) => samePage(now, image, p));
 }
