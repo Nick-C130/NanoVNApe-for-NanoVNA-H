@@ -13,7 +13,7 @@ const FIND_MS = 12000;
 type Step =
   | { at: "choose" }
   | { at: "wait"; text: string }
-  | { at: "pick"; restarted: boolean }
+  | { at: "pick"; why: "not connected" | "stayed" | "restarted" }
   | { at: "work"; stage: UpdateStage; p: number }
   | { at: "done"; savedKept: boolean; written: number }
   | { at: "failed"; message: string; wrote: boolean; jogWorks: boolean };
@@ -109,15 +109,20 @@ function Dialog() {
       return;
     }
     let device = await findUpdateDevice();
-    let restarted = false;
+    let why: "not connected" | "stayed" | "restarted" = "not connected";
     if (!device && useStore.getState().status === "connected") {
       setStep({ at: "wait", text: t("Restarting the H in update mode…") });
-      restarted = await enterUpdateMode();
-      const end = Date.now() + (restarted ? FIND_MS : 0);
+      why = (await enterUpdateMode()) ? "restarted" : "stayed";
+      const end = Date.now() + (why === "restarted" ? FIND_MS : 2000);
       while (!(device = await findUpdateDevice()) && Date.now() < end) await sleep(400);
     }
     if (device) await flash(device, build);
-    else setStep({ at: "pick", restarted });
+    else {
+      log(why === "restarted" ? t("The H left normal mode after \"reset dfu\". This browser can't see it in update mode yet.")
+        : why === "stayed" ? t("The H did not restart after \"reset dfu\".")
+        : t("The H was not connected, so it was not asked to restart in update mode."), "error");
+      setStep({ at: "pick", why });
+    }
   };
 
   const pick = async () => {
@@ -149,7 +154,7 @@ function Dialog() {
   } else if (step.at === "choose") {
     const pickBuild = chosen ?? list?.builds[0] ?? null;
     body = <>
-      <p className="hint">{running ? t("On the H now: NanoVNApe {0}.", running) : t("The H is not connected. You can connect it first, or start update mode with the jog switch when asked.")}</p>
+      <p className="hint">{running ? t("On the H now: NanoVNApe {0}.", running) : t("The H is not connected here. Connect it first, and the app can restart it in update mode by itself. Without that you need the jog switch.")}</p>
       {pulled && <p className="hint err-text">{t("Build {0} was withdrawn: {1}", pulled.version, pulled.reason)}</p>}
       {h4 && <p className="hint err-text">{t("The connected device is not a NanoVNA-H. These builds are only for the NanoVNA-H.")}</p>}
       {listError && <p className="hint err-text">{t("The list of builds could not be loaded ({0}). Only the copy of V0.1.3 that comes with this app is available.", listError)}</p>}
@@ -164,7 +169,8 @@ function Dialog() {
       <p className="hint">{t("The H is backed up first, to a file in your downloads. Only the firmware is replaced. Calibrations and settings on the H are left alone. If you measured in another browser, press Disconnect there first.")}</p>
       {inUse && <p className="hint err-text">{t("The H is busy. Finish or stop the calibration, transfer or live screen first.")}</p>}
       <div className="row">
-        <button className="primary" disabled={!pickBuild || h4 || inUse} onClick={() => pickBuild && void start(pickBuild)}>
+        {status !== "connected" && "serial" in navigator && <button className="primary" disabled={status === "connecting"} onClick={() => void connectSerial()}>{t("Connect the H")}</button>}
+        <button className={status === "connected" ? "primary" : ""} disabled={!pickBuild || h4 || inUse || status === "connecting"} onClick={() => pickBuild && void start(pickBuild)}>
           {pickBuild ? (pickBuild.sha256 === FALLBACK.sha256 && running !== FALLBACK.version ? t("Go back to {0}", pickBuild.version) : t("Update to {0}", pickBuild.version)) : t("Update")}
         </button>
         <button onClick={close}>{t("Close")}</button>
@@ -174,14 +180,14 @@ function Dialog() {
     body = <p className="hint">{step.text}</p>;
   } else if (step.at === "pick") {
     body = <>
-      {step.restarted
+      {step.why === "restarted"
         ? <p className="hint">{t("The H is restarting in update mode. The browser asks once which device to use: press the button and pick STM32 BOOTLOADER.")}</p>
-        : <><p className="hint">{t("Put the H in update mode by hand:")}</p><p>{jog}</p><p className="hint">{t("Then press the button and pick STM32 BOOTLOADER.")}</p></>}
+        : <><p className="hint">{step.why === "stayed" ? t("The H did not restart in update mode by itself. Do it by hand:") : t("The H isn't connected, so the app can't restart it in update mode. Go back and connect it, or do it by hand:")}</p><p>{jog}</p><p className="hint">{t("Then press the button and pick STM32 BOOTLOADER.")}</p></>}
       <div className="row">
         <button className="primary" onClick={() => void pick()}>{t("Choose the H")}</button>
         <button onClick={() => setStep({ at: "choose" })}>{t("Back")}</button>
       </div>
-      {step.restarted && <p className="hint">{t("Not in the list? {0}", jog)}</p>}
+      {step.why === "restarted" && <p className="hint">{t("Not in the list? {0}", jog)}</p>}
       <p className="hint">{t("Nothing on the H has changed. To use it normally again, switch it off and on.")}</p>
     </>;
   } else if (step.at === "work") {
