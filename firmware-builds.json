@@ -1,13 +1,13 @@
 {
   "builds": [
     {
-      "version": "0.1.3-sd5",
-      "file": "V0.1.3-sd5/NanoVNApe for NanoVNA H V0.1.3-sd5.bin",
-      "size": 92696,
-      "sha256": "06f3ac3f393f96c1de50eac73c99edac1c293bb73af0d5209c5d3c276469fa7d",
+      "version": "0.1.3-sd6",
+      "file": "V0.1.3-sd6/NanoVNApe for NanoVNA H V0.1.3-sd6.bin",
+      "size": 93476,
+      "sha256": "2552b352cabfdb3bbfe66332ef29d3157760fde3a5c0ba5c392f36e66d1a80b3",
       "date": "2027-01-01",
       "test": true,
-      "notes": "The H can prepare an SD card that it refuses. This erases the card. Older cards up to 2 GB are handled more carefully. Not yet tried on a real H."
+      "notes": "Meant to fix the freeze when saving to the SD card: every wait has a limit and ends in an error number. Settings has an SD card button. Not yet tried on a real H."
     },
     {
       "version": "0.1.3-sd4",
@@ -47,6 +47,11 @@
       "version": "0.1.3-sd2",
       "sha256": "a20e8295f1708e60018dfdfb26272b80532dbab62c2428a45b8648010316bcf4",
       "reason": "Has the same start-up fault as sd1."
+    },
+    {
+      "version": "0.1.3-sd5",
+      "sha256": "06f3ac3f393f96c1de50eac73c99edac1c293bb73af0d5209c5d3c276469fa7d",
+      "reason": "Saving a calibration to the SD card freezes a real H."
     }
   ]
 }
